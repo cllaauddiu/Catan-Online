@@ -7,6 +7,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GEO } from '/shared/board.js';
 import { terrainTextures, numberTexture, harborTexture, waterNormals, woodTexture, fbm } from './textures.js';
+import { knightAnim, wagonAnim, plentyAnim, crownAnim } from './devanims.js';
 
 export const PLAYER_COLORS = { red: '#c62f22', blue: '#2a5fc4', white: '#efebe0', orange: '#e47b16' };
 export const COLOR_NAMES = { red: 'Roșu', blue: 'Albastru', white: 'Alb', orange: 'Portocaliu' };
@@ -204,7 +205,12 @@ export class BoardScene {
     this.water.material.uniforms.time.value += dt * 0.35;
     if (this.sky.material.uniforms.time) this.sky.material.uniforms.time.value = t;
     this.controls.update();
-    this.anims = this.anims.filter((a) => a(t, dt) !== false);
+    // animațiile pornite din interiorul altor animații (praf, drumuri-fantomă, căderea hoțului)
+    // sunt adăugate în lista nouă și nu se pierd
+    const running = this.anims;
+    this.anims = [];
+    const kept = running.filter((a) => a(t, dt) !== false);
+    this.anims = kept.concat(this.anims);
     for (const h of this.hintObjs) {
       if (h === this.hover) continue;
       const s = 1 + 0.12 * Math.sin(t * 4 + h.userData.id);
@@ -287,6 +293,8 @@ export class BoardScene {
     const key = JSON.stringify(board);
     if (key === this.boardKey) return;
     this.boardKey = key;
+    this.robberMode = 'normal';
+    this.robberHex = undefined;
     this.boardGroup.clear();
     this.tokenMats = {};
     const B = this.boardGroup;
@@ -731,6 +739,12 @@ export class BoardScene {
       if (!first) this.dropIn(mesh);
     }
 
+    // în timpul animației Cavalerului hoțul e „luat” de pe hartă; reapare căzând pe noul teren
+    if (this.robberMode === 'carried' || this.robberMode === 'away') {
+      this.robberWanted = robber;
+      if (this.robberMode === 'away' && robber !== this.robberTakenFrom) this.dropRobber(robber);
+      return;
+    }
     this.robber.visible = true;
     const target = this.robberPos(robber);
     if (this.robberHex === undefined || this.robberHex === null) {
@@ -746,6 +760,35 @@ export class BoardScene {
       });
     }
     this.robberHex = robber;
+  }
+
+  robberAway() {
+    this.robberMode = 'away';
+    if (this.robberWanted !== undefined && this.robberWanted !== this.robberTakenFrom) this.dropRobber(this.robberWanted);
+  }
+
+  dropRobber(h) {
+    this.robberMode = 'normal';
+    this.robberHex = h;
+    const target = this.robberPos(h);
+    this.robber.visible = true;
+    this.robber.rotation.z = 0;
+    this.robber.scale.setScalar(1.75);
+    const t0 = this.clock.elapsedTime;
+    this.anims.push((t) => {
+      const k = Math.min(1, (t - t0) / 0.75);
+      const fall = k < 0.8 ? 1 - (k / 0.8) ** 2 : Math.sin(((k - 0.8) / 0.2) * Math.PI) * 0.04;
+      this.robber.position.set(target.x, TOP + fall * 4, target.z);
+      return k < 1;
+    });
+  }
+
+  playDev(e, color) {
+    const c = PLAYER_COLORS[color] || '#ffffff';
+    if (e.card === 'knight') knightAnim(this, c);
+    else if (e.card === 'roadBuilding') wagonAnim(this, c);
+    else if (e.card === 'yearOfPlenty') plentyAnim(this, e.gain);
+    else if (e.card === 'monopoly') crownAnim(this);
   }
 
   dropIn(mesh) {

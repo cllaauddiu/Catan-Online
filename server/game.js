@@ -530,8 +530,10 @@ function act0(g, p, a) {
         ev.gain = gain;
       } else if (card === 'monopoly') {
         let n = 0;
+        ev.from = {};
         g.players.forEach((X, i) => {
           if (i === p) return;
+          ev.from[i] = X.res[a.r];
           n += X.res[a.r];
           P.res[a.r] += X.res[a.r];
           X.res[a.r] = 0;

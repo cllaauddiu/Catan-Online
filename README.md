@@ -69,3 +69,4 @@ shared/board.js    geometria tablei (folosită și în browser)
 shared/rules.js    validarea plasărilor, drumul cel mai lung, porturi
 public/            interfața: scena 3D (Three.js), HUD, texturi procedurale
 ```
+

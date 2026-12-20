@@ -717,7 +717,17 @@ let annBusy = false;
 function processEvents(evs) {
   const max = evs.length ? evs[evs.length - 1].id : 0;
   if (lastEventId === null) { lastEventId = max; return; } // nu repeta evenimentele vechi la conectare
-  for (const e of evs) if (e.id > lastEventId) annQueue.push(e);
+  for (const e of evs) {
+    if (e.id <= lastEventId) continue;
+    annQueue.push(e);
+    // animația 3D a cărții pornește imediat, pentru toți jucătorii
+    if (e.kind === 'dev') {
+      try {
+        scene.playDev(e, G().players[e.p].color);
+        if (e.card === 'monopoly') flyCards(e);
+      } catch (err) { console.error(err); }
+    }
+  }
   lastEventId = Math.max(lastEventId, max);
   pumpAnn();
 }
@@ -740,18 +750,19 @@ function pumpAnn() {
 const bigRes = (r) => RES.filter((k) => r[k] > 0).map((k) => `<span class="big">${iconSVG(k, 24)}${r[k]}</span>`).join(' ');
 const bigOne = (k, n) => `<span class="big">${iconSVG(k, 24)}${n}</span>`;
 
+// „2 × [cartonaș oaie]” — cartonașe mici, fără nume de jucători
+const tcard = (k, n) => `<span class="tq">${n} ×</span><span class="card tc ${k}"><span class="ico">${iconSVG(k, 26)}</span><span class="lbl">${RES_NAME[k]}</span></span>`;
+const tcards = (r) => RES.filter((k) => r[k] > 0).map((k) => tcard(k, r[k])).join('<span class="plus">+</span>');
+
 function annHTML(e) {
   if (e.kind === 'trade') {
     return `<div class="kind">Schimb între jucători</div>
-      <div class="title">${nm(e.a)} <span class="arrow">⇄</span> ${nm(e.b)}</div>
-      <div class="line">${nm(e.a)} dă ${bigRes(e.aGives)}</div>
-      <div class="line">${nm(e.b)} dă ${bigRes(e.bGives)}</div>`;
+      <div class="tline">${tcards(e.aGives)}<span class="for">pentru</span>${tcards(e.bGives)}</div>`;
   }
   if (e.kind === 'bank') {
-    const kind = e.via === 'bank' ? 'Comerț cu banca (4:1)' : e.via === 'any' ? 'Comerț prin port (3:1)' : `Comerț prin portul de ${RES_NAME[e.give].toLowerCase()} (2:1)`;
+    const kind = e.via === 'bank' ? 'Schimb cu banca (4:1)' : e.via === 'any' ? 'Schimb prin port (3:1)' : `Schimb prin portul de ${RES_NAME[e.give].toLowerCase()} (2:1)`;
     return `<div class="kind">${kind}</div>
-      <div class="title">${nm(e.p)}</div>
-      <div class="line">${bigOne(e.give, e.n)} <span class="arrow">→</span> ${bigOne(e.get, 1)}</div>`;
+      <div class="tline">${tcard(e.give, e.n)}<span class="for">pentru</span>${tcard(e.get, 1)}</div>`;
   }
   if (e.kind === 'dev') {
     let detail = '';
@@ -765,6 +776,37 @@ function annHTML(e) {
       <div class="line">${detail}</div>`;
   }
   return '';
+}
+
+// Monopol: cartonașele zboară de la fiecare adversar spre jucătorul care a jucat cartea.
+function flyCards(e) {
+  const panels = document.querySelectorAll('#players .pl');
+  const dest = e.p === me() ? document.querySelector(`#hand .card.${e.r}`) : panels[e.p];
+  if (!dest) return;
+  const d = dest.getBoundingClientRect();
+  let delay = 900;
+  for (const [i, c] of Object.entries(e.from || {})) {
+    const src = panels[+i];
+    if (!src || !c) continue;
+    const s = src.getBoundingClientRect();
+    for (let j = 0; j < Math.min(c, 6); j++) {
+      const el = document.createElement('div');
+      el.className = `card fly ${e.r}`;
+      el.innerHTML = `<div class="ico">${iconSVG(e.r, 26)}</div>`;
+      el.style.left = `${s.left + s.width / 2 - 22}px`;
+      el.style.top = `${s.top + s.height / 2 - 31}px`;
+      document.body.appendChild(el);
+      const dx = d.left + d.width / 2 - (s.left + s.width / 2);
+      const dy = d.top + d.height / 2 - (s.top + s.height / 2);
+      const a = el.animate([
+        { transform: 'translate(0,0) scale(.4) rotate(-20deg)', opacity: 0 },
+        { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 140}px) scale(1.15) rotate(8deg)`, opacity: 1, offset: 0.5 },
+        { transform: `translate(${dx}px, ${dy}px) scale(.55) rotate(0deg)`, opacity: 0.2 },
+      ], { duration: 1300, delay, easing: 'cubic-bezier(.4,0,.3,1)', fill: 'both' });
+      a.onfinish = () => el.remove();
+      delay += 140;
+    }
+  }
 }
 
 // ------------------------------------------------------------------ mesaje

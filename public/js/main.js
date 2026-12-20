@@ -1,0 +1,797 @@
+// Logica interfeței: conexiune, lobby, HUD, modale, interacțiunea cu tabla.
+import { BoardScene, PLAYER_COLORS, COLOR_NAMES } from './scene.js';
+import { iconSVG } from './icons.js';
+import { GEO } from '/shared/board.js';
+import {
+  RES, RES_NAME, COST, DEV_NAME, emptyRes, total, hasRes,
+  validSettlementSetup, validSettlements, validRoads, validCities,
+} from '/shared/rules.js';
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ------------------------------------------------------------------ scena
+const scene = new BoardScene($('#scene'));
+scene.onPick = onPick;
+scene.setBoard(demoBoard());
+scene.setAutoRotate(true);
+requestAnimationFrame(() => requestAnimationFrame(() => { $('#loading').hidden = true; }));
+
+function demoBoard() {
+  const sh = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const terr = sh(['forest', 'forest', 'forest', 'forest', 'pasture', 'pasture', 'pasture', 'pasture', 'fields', 'fields', 'fields', 'fields', 'hills', 'hills', 'hills', 'mountains', 'mountains', 'mountains', 'desert']);
+  const inner = GEO.hexes.filter((h) => Math.max(Math.abs(h.q), Math.abs(h.r), Math.abs(h.q + h.r)) <= 1).map((h) => h.id);
+  const d = terr.indexOf('desert'), t = inner[Math.floor(Math.random() * inner.length)];
+  [terr[d], terr[t]] = [terr[t], terr[d]];
+  const nums = sh([2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12]);
+  let i = 0;
+  const types = sh(['any', 'any', 'any', 'any', 'wood', 'brick', 'sheep', 'wheat', 'ore']);
+  return {
+    hexes: terr.map((t) => ({ type: t, number: t === 'desert' ? null : nums[i++] })),
+    harbors: GEO.harborEdges.map((e, k) => ({ edge: e, type: types[k] })),
+  };
+}
+
+// ------------------------------------------------------------------ rețea
+let ws = null;
+let S = null; // ultima stare primită
+let rejoining = false;
+// sesiunea per tab (sessionStorage) — astfel poți deschide mai mulți jucători în tab-uri diferite;
+// ultima sesiune rămâne și în localStorage pentru butonul „Reintră”.
+let sess = JSON.parse(sessionStorage.getItem('hx_sess') || 'null');
+const saveSess = (s) => {
+  sess = s;
+  if (s) {
+    sessionStorage.setItem('hx_sess', JSON.stringify(s));
+    localStorage.setItem('hx_last', JSON.stringify(s));
+  } else {
+    sessionStorage.removeItem('hx_sess');
+  }
+};
+const urlCode = (new URLSearchParams(location.search).get('r') || '').toUpperCase();
+if (urlCode) $('#in-code').value = urlCode;
+$('#in-name').value = localStorage.getItem('hx_name') || '';
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => {
+    const code = (new URLSearchParams(location.search).get('r') || '').toUpperCase();
+    if (sess && (!code || code === sess.code)) send({ t: 'join', code: sess.code, token: sess.token });
+    else showLobby();
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === 'joined') {
+      saveSess({ code: m.code, token: m.token, name: $('#in-name').value.trim() || (sess && sess.name) || '' });
+      history.replaceState(null, '', '?r=' + m.code);
+    } else if (m.t === 'state') {
+      S = m;
+      if (sess && S.lobby[S.you] && sess.name !== S.lobby[S.you].name) saveSess({ ...sess, name: S.lobby[S.you].name });
+      render();
+    } else if (m.t === 'left') {
+      saveSess(null);
+      localStorage.removeItem('hx_last');
+      S = null;
+      history.replaceState(null, '', location.pathname);
+      showLobby();
+    } else if (m.t === 'error') {
+      if (!S && (sess || rejoining)) {
+        if (rejoining) localStorage.removeItem('hx_last');
+        saveSess(null);
+        showLobby();
+      }
+      rejoining = false;
+      toast(m.msg, 'err');
+    }
+  };
+  ws.onclose = () => {
+    toast('Conexiune pierdută — se reconectează…', 'err');
+    setTimeout(connect, 1500);
+  };
+}
+function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+const act = (a) => send({ t: 'action', a });
+window.hx = { get state() { return S; }, act, scene, ann: (e) => { annQueue.push(e); pumpAnn(); } };
+connect();
+
+// ------------------------------------------------------------------ lobby
+$('#btn-create').onclick = () => {
+  const name = $('#in-name').value.trim();
+  if (!name) return toast('Scrie-ți numele.', 'err');
+  localStorage.setItem('hx_name', name);
+  send({ t: 'create', name });
+};
+$('#btn-join').onclick = () => {
+  const name = $('#in-name').value.trim();
+  const code = $('#in-code').value.trim().toUpperCase();
+  if (!name) return toast('Scrie-ți numele.', 'err');
+  if (code.length !== 5) return toast('Codul camerei are 5 litere.', 'err');
+  localStorage.setItem('hx_name', name);
+  const token = sess && sess.code === code ? sess.token : null;
+  send({ t: 'join', code, name, token });
+};
+$('#in-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-join').click(); });
+$('#btn-copy').onclick = () => {
+  const inp = $('#invite-link');
+  inp.select();
+  navigator.clipboard?.writeText(inp.value).then(() => toast('Link copiat!'), () => document.execCommand('copy'));
+};
+$('#btn-leave').onclick = () => send({ t: 'leave' });
+$('#btn-start').onclick = () => send({ t: 'start' });
+
+function showLobby() {
+  $('#lobby').hidden = false;
+  $('#hud').hidden = true;
+  const inRoom = !!S;
+  $('#lobby-start').hidden = inRoom;
+  $('#lobby-room').hidden = !inRoom;
+  scene.setAutoRotate(true);
+  scene.setHints(null);
+  if (!inRoom) {
+    const last = JSON.parse(localStorage.getItem('hx_last') || 'null');
+    const rj = $('#btn-rejoin');
+    rj.hidden = !last;
+    if (last) {
+      rj.textContent = `Reintră${last.name ? ' ca ' + last.name : ''} în camera ${last.code}`;
+      rj.onclick = () => { rejoining = true; send({ t: 'join', code: last.code, token: last.token }); };
+    }
+    return;
+  }
+  $('#room-code').textContent = S.code;
+  $('#invite-link').value = `${location.origin}/?r=${S.code}`;
+  $('#lobby-players').innerHTML = S.lobby.map((p, i) => `
+    <li><span class="chip" style="background:${PLAYER_COLORS[p.color]}"></span>
+    <span style="flex:1">${esc(p.name)}${i === S.you ? ' <small>(tu)</small>' : ''}</span>
+    ${i === S.host ? '<span class="badge">gazdă</span>' : ''}
+    ${p.online ? '' : '<span class="off">deconectat</span>'}</li>`).join('');
+  const mine = S.lobby[S.you].color;
+  $('#lobby-colors').innerHTML = Object.keys(PLAYER_COLORS).map((c) => {
+    const taken = S.lobby.some((p, i) => i !== S.you && p.color === c);
+    return `<button title="${COLOR_NAMES[c]}" class="${taken ? 'taken' : ''} ${c === mine ? 'mine' : ''}"
+      style="background:${PLAYER_COLORS[c]}" data-color="${c}" ${taken ? 'disabled' : ''}></button>`;
+  }).join('');
+  $('#lobby-colors').querySelectorAll('button').forEach((b) => { b.onclick = () => send({ t: 'color', color: b.dataset.color }); });
+  const n = S.lobby.length;
+  const host = S.you === S.host;
+  $('#btn-start').hidden = !host;
+  $('#btn-start').disabled = n < 3;
+  $('#lobby-wait').textContent = n < 3
+    ? `Așteptăm jucători… (${n}/3 minim)`
+    : host ? `${n} jucători pregătiți.` : 'Așteptăm ca gazda să pornească jocul…';
+}
+
+// ------------------------------------------------------------------ stare UI locală
+let mode = null; // 'road' | 'settlement' | 'city'
+let modal = null; // {type, ...}
+let lastRollSeq = null;
+let lastCurrent = null;
+let lastPhase = null;
+let chatSeen = 0;
+let tab = 'log';
+let discardSel = emptyRes(), discardKey = null;
+let tradeSel = { give: emptyRes(), get: emptyRes() };
+let bankSel = { give: null, get: null };
+let yopSel = emptyRes();
+
+const G = () => S && S.game;
+const me = () => S.you;
+const P = () => G().players[me()];
+const myTurn = () => G().current === me();
+const nm = (i) => {
+  const p = G() ? G().players[i] : S.lobby[i];
+  return `<b class="who" style="color:${PLAYER_COLORS[p.color]}">${esc(p.name)}</b>`;
+};
+const resMini = (r) => RES.filter((k) => r[k] > 0).map((k) => `<span class="mini">${iconSVG(k, 18)}${r[k]}</span>`).join(' ') || '—';
+const costHTML = (c) => `<span class="cost">${RES.flatMap((k) => Array(c[k] || 0).fill(iconSVG(k, 14))).join('')}</span>`;
+
+// ------------------------------------------------------------------ randare
+function render() {
+  if (!S.game) {
+    lastEventId = null;
+    lastRollSeq = null;
+    lastPhase = null;
+    modal = null;
+    $('#modal-bg').hidden = true;
+    showLobby();
+    return;
+  }
+  const g = G();
+  $('#lobby').hidden = true;
+  $('#hud').hidden = false;
+  scene.setAutoRotate(false);
+  scene.setBoard(g.board);
+  scene.setPieces(g);
+
+  // notificări
+  if (lastRollSeq !== null && g.rollSeq !== lastRollSeq && g.dice) {
+    animateDice(g.dice, true);
+    const s = g.dice[0] + g.dice[1];
+    if (s !== 7) scene.flashNumber(s);
+    else toast('7! Hoțul intră în acțiune.', 'gold');
+  } else if (lastRollSeq === null) {
+    animateDice(g.dice || [5, 2], false);
+  }
+  lastRollSeq = g.rollSeq;
+  processEvents(g.events || []);
+  if (g.current !== lastCurrent || g.phase !== lastPhase) {
+    if (myTurn() && g.phase === 'play' && lastCurrent !== null) { toast('E rândul tău!', 'gold'); ding(); }
+    if (g.phase === 'over' && lastPhase !== 'over') ding(true);
+    mode = null;
+  }
+  lastCurrent = g.current;
+  lastPhase = g.phase;
+  document.title = (myTurn() && g.phase !== 'over' ? '● ' : '') + 'Hexterra';
+
+  // modul de construcție rămâne valabil doar dacă se poate
+  if (mode && !(g.phase === 'play' && myTurn() && g.sub === 'main' && canBuild(mode))) mode = null;
+
+  renderPlayers();
+  renderBanner();
+  renderHand();
+  renderActions();
+  renderSide();
+  renderFloat();
+  renderModal();
+  const h = hints();
+  scene.setHints(h, PLAYER_COLORS[P().color]);
+}
+
+function canBuild(kind) {
+  const g = G(), p = P();
+  if (kind === 'road') return p.pieces.road > 0 && hasRes(p.res, COST.road) && validRoads(g, me()).length > 0;
+  if (kind === 'settlement') return p.pieces.settlement > 0 && hasRes(p.res, COST.settlement) && validSettlements(g, me()).length > 0;
+  if (kind === 'city') return p.pieces.city > 0 && hasRes(p.res, COST.city) && validCities(g, me()).length > 0;
+  if (kind === 'dev') return g.devLeft > 0 && hasRes(p.res, COST.dev);
+  return false;
+}
+
+function hints() {
+  const g = G();
+  if (g.phase === 'over' || !myTurn()) return null;
+  if (g.phase === 'setup') {
+    if (g.sub === 'setupSettlement') return { vertices: validSettlementSetup(g) };
+    if (g.sub === 'setupRoad') return { edges: validRoads(g, me(), g.setupVertex) };
+    return null;
+  }
+  if (g.sub === 'robber') return { hexes: GEO.hexes.map((h) => h.id).filter((i) => i !== g.robber) };
+  if (g.sub === 'roadBuilding') return { edges: validRoads(g, me()) };
+  if (g.sub === 'main' && mode === 'road') return { edges: validRoads(g, me()) };
+  if (g.sub === 'main' && mode === 'settlement') return { vertices: validSettlements(g, me()) };
+  if (g.sub === 'main' && mode === 'city') return { vertices: validCities(g, me()), city: true };
+  return null;
+}
+
+function onPick(kind, id) {
+  const g = G();
+  if (!g) return;
+  if (kind === 'v') {
+    if (g.phase === 'setup' || mode === 'settlement') act({ type: 'settlement', v: id });
+    else if (mode === 'city') act({ type: 'city', v: id });
+  } else if (kind === 'e') {
+    act({ type: 'road', e: id });
+  } else if (kind === 'h') {
+    act({ type: 'robber', h: id });
+  }
+}
+
+function renderPlayers() {
+  const g = G();
+  $('#players').innerHTML = g.players.map((p, i) => {
+    const online = S.lobby[i] && S.lobby[i].online;
+    return `<div class="pl panel ${g.current === i && g.phase !== 'over' ? 'cur' : ''}" style="--c:${PLAYER_COLORS[p.color]}">
+      <div class="top">
+        ${g.current === i && g.phase !== 'over' ? '<span class="turn-dot"></span>' : ''}
+        <span class="nm">${esc(p.name)}${i === me() ? ' <small style="color:var(--muted)">(tu)</small>' : ''}</span>
+        ${online ? '' : '<span class="off">offline</span>'}
+        <span class="vp">${p.vp}<small> PV</small></span>
+      </div>
+      <div class="stats">
+        <span title="Cărți de resurse">${iconSVG('cards', 16)} ${p.resCount}</span>
+        <span title="Cărți de dezvoltare">${iconSVG('devcard', 16)} ${p.devCount}</span>
+        <span title="Cavaleri jucați">${iconSVG('sword', 16)} ${p.knights}</span>
+        <span title="Cel mai lung drum al jucătorului">${iconSVG('roadBuilding', 16)} ${p.roadLen}</span>
+      </div>
+      ${g.longest === i || g.army === i ? `<div class="awards">
+        ${g.longest === i ? '<span class="award">Cel mai lung drum +2</span>' : ''}
+        ${g.army === i ? '<span class="award">Cea mai mare armată +2</span>' : ''}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderBanner() {
+  const g = G();
+  const cur = nm(g.current);
+  let t = '', sub = '';
+  const mine = myTurn();
+  if (g.phase === 'over') {
+    t = `${nm(g.winner)} a câștigat jocul!`;
+  } else if (g.phase === 'setup') {
+    const round = g.setupRound === 1 ? 'prima rundă' : 'a doua rundă (primești resurse)';
+    if (mine) {
+      t = g.sub === 'setupSettlement' ? 'Plasează o așezare' : 'Plasează un drum lângă așezare';
+      sub = `Plasare inițială — ${round}. Click pe un punct luminos de pe tablă.`;
+    } else {
+      t = `${cur} ${g.sub === 'setupSettlement' ? 'plasează o așezare' : 'plasează un drum'}`;
+      sub = `Plasare inițială — ${round}`;
+    }
+  } else {
+    switch (g.sub) {
+      case 'preroll':
+        t = mine ? 'Aruncă zarurile' : `${cur} aruncă zarurile`;
+        if (mine) sub = 'Poți juca o carte de dezvoltare înainte de aruncare.';
+        break;
+      case 'discard': {
+        const need = g.discards[me()];
+        t = need ? `Trebuie să arunci ${need} cărți` : 'Se aruncă cărți…';
+        sub = 'Așteptăm: ' + Object.keys(g.discards).map((i) => nm(+i)).join(', ');
+        break;
+      }
+      case 'robber':
+        t = mine ? 'Mută hoțul' : `${cur} mută hoțul`;
+        if (mine) sub = 'Click pe un teren. Hoțul blochează producția acelui teren.';
+        break;
+      case 'steal':
+        t = mine ? 'Alege de la cine furi o carte' : `${cur} alege de la cine fură`;
+        break;
+      case 'roadBuilding':
+        t = mine ? `Plasează ${g.freeRoads} ${g.freeRoads === 1 ? 'drum gratuit' : 'drumuri gratuite'}` : `${cur} construiește drumuri gratuite`;
+        break;
+      case 'main':
+        if (mine) {
+          t = mode ? { road: 'Alege unde construiești drumul', settlement: 'Alege unde construiești așezarea', city: 'Alege așezarea pe care o transformi în oraș' }[mode] : 'Comerț și construcții';
+          sub = mode ? 'Click pe un loc luminos (sau apasă din nou butonul ca să anulezi).' : 'Când ai terminat, apasă „Termină tura”.';
+        } else {
+          t = `Rândul lui ${cur}`;
+          sub = 'Poți propune schimburi jucătorului activ.';
+        }
+        break;
+    }
+  }
+  const b = $('#banner');
+  b.className = 'panel' + (mine && g.phase !== 'over' ? ' mine' : '');
+  b.innerHTML = t + (sub ? `<span class="sub">${sub}</span>` : '');
+}
+
+function renderHand() {
+  const g = G(), p = P();
+  $('#hand').innerHTML = RES.map((k) => `
+    <div class="card ${k} ${p.res[k] ? '' : 'zero'}" title="${RES_NAME[k]}">
+      <div class="ico">${iconSVG(k, 34)}</div><div class="n">${p.res[k]}</div><div class="lbl">${RES_NAME[k]}</div>
+    </div>`).join('');
+  const groups = {};
+  for (const d of p.dev) {
+    const key = d.type + (d.turn >= g.turnNo && d.type !== 'vp' ? ':new' : '');
+    (groups[key] = groups[key] || { type: d.type, isNew: key.endsWith(':new'), n: 0 }).n++;
+  }
+  const canPlayNow = g.phase === 'play' && myTurn() && !g.devPlayed && (g.sub === 'preroll' || g.sub === 'main');
+  $('#devcards').innerHTML = Object.values(groups).map((x) => {
+    const playable = x.type !== 'vp' && !x.isNew && canPlayNow;
+    const tip = x.type === 'vp' ? 'Punct de victorie — ascuns de ceilalți, contează automat.' : x.isNew ? 'Cumpărată în această tură — o poți juca de tura viitoare.' : DEV_NAME[x.type];
+    return `<div class="card dev ${x.type} ${x.isNew ? 'new' : ''}" title="${tip}">
+      <div class="ico">${iconSVG(x.type, 34)}</div>${x.n > 1 ? `<div class="n">${x.n}</div>` : ''}
+      <div class="lbl" style="bottom:14px">${DEV_NAME[x.type].split(' ')[0]}</div>
+      ${x.type !== 'vp' ? `<button class="play" data-act="play" data-card="${x.type}" ${playable ? '' : 'disabled'}>Joacă</button>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderActions() {
+  const g = G();
+  const mine = myTurn() && g.phase === 'play';
+  const main = mine && g.sub === 'main';
+  const B = (a, label, enabled, extra = '', cls = '') =>
+    `<button data-act="${a}" ${extra} class="${cls}" ${enabled ? '' : 'disabled'}>${label}</button>`;
+  let h = '';
+  h += B('roll', '🎲 Aruncă zarurile', mine && g.sub === 'preroll', '', 'roll wide');
+  h += B('end', '✔ Termină tura', main, '', 'end wide');
+  h += B('mode', `Drum ${costHTML(COST.road)}`, main && canBuild('road'), 'data-m="road"', mode === 'road' ? 'on' : '');
+  h += B('mode', `Așezare ${costHTML(COST.settlement)}`, main && canBuild('settlement'), 'data-m="settlement"', mode === 'settlement' ? 'on' : '');
+  h += B('mode', `Oraș ${costHTML(COST.city)}`, main && canBuild('city'), 'data-m="city"', mode === 'city' ? 'on' : '');
+  h += B('buyDev', `Carte dezv. ${costHTML(COST.dev)}`, main && canBuild('dev'));
+  if (myTurn() || g.phase !== 'play') {
+    h += B('trade', '🤝 Comerț jucători', main && total(P().res) > 0);
+    h += B('bank', '⚓ Comerț maritim', main);
+  } else {
+    h += B('propose', '🤝 Propune schimb', g.sub === 'main' && total(P().res) > 0, '', 'wide');
+  }
+  if (mine && g.sub === 'roadBuilding') h += B('endRB', 'Renunță la drumuri', true, '', 'wide');
+  $('#actions').innerHTML = h;
+}
+
+function renderSide() {
+  const g = G();
+  const logEl = $('#log');
+  const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+  logEl.innerHTML = g.log.map((l) =>
+    `<div class="${l.to ? 'priv' : ''}">${esc(l.text).replace(/@(\d)/g, (_, i) => nm(+i))}</div>`).join('');
+  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+
+  const c = $('#chat-msgs');
+  const cb = c.scrollHeight - c.scrollTop - c.clientHeight < 40;
+  c.innerHTML = S.chat.map((m) => `<div>${nm(m.p)}: ${esc(m.text)}</div>`).join('');
+  if (cb) c.scrollTop = c.scrollHeight;
+  if (tab === 'chat') chatSeen = S.chat.length;
+  $('#chat-dot').hidden = S.chat.length <= chatSeen;
+}
+
+document.querySelectorAll('.tabs [data-tab]').forEach((b) => {
+  b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll('.tabs [data-tab]').forEach((x) => x.classList.toggle('on', x === b));
+    $('#log').hidden = tab !== 'log';
+    $('#chat').hidden = tab !== 'chat';
+    if (tab === 'chat') { chatSeen = S ? S.chat.length : 0; $('#chat-dot').hidden = true; $('#chat-in').focus(); }
+  };
+});
+$('#chat-form').onsubmit = (e) => {
+  e.preventDefault();
+  const v = $('#chat-in').value.trim();
+  if (v) send({ t: 'chat', text: v });
+  $('#chat-in').value = '';
+};
+$('#btn-costs').onclick = () => { modal = { type: 'costs' }; renderModal(); };
+$('#btn-rules').onclick = () => { modal = { type: 'rules' }; renderModal(); };
+
+function renderFloat() {
+  const g = G();
+  let h = '';
+  if (g.phase === 'play' && g.sub === 'main') {
+    if (!myTurn()) {
+      const mineProp = g.proposals.find((x) => x.from === me());
+      if (g.offer) {
+        const declined = g.offer.declined.includes(me());
+        h += `<div class="offer panel"><h4>${nm(g.current)} propune un schimb</h4>
+          <div class="trade-line">Dă: ${resMini(g.offer.give)}</div>
+          <div class="trade-line">Cere: ${resMini(g.offer.get)}</div>
+          ${mineProp ? `<p class="hint" style="text-align:left">Ai trimis: dai ${resMini(mineProp.give)} pentru ${resMini(mineProp.get)} — aștepți confirmarea.</p>` : ''}
+          ${declined ? '<p class="hint" style="text-align:left">Ai refuzat oferta.</p>' : ''}
+          <div class="btns">
+            <button class="okb" data-act="accept-offer" ${hasRes(P().res, g.offer.get) && !mineProp ? '' : 'disabled'}>Accept</button>
+            <button class="nob" data-act="decline-offer" ${declined ? 'disabled' : ''}>Refuz</button>
+            <button data-act="propose">Contraofertă</button>
+          </div></div>`;
+      } else if (mineProp) {
+        h += `<div class="offer panel"><h4>Propunerea ta către ${nm(g.current)}</h4>
+          <div class="trade-line">Dai: ${resMini(mineProp.give)}</div>
+          <div class="trade-line">Primești: ${resMini(mineProp.get)}</div>
+          <div class="btns"><button data-act="withdraw">Retrage</button></div></div>`;
+      }
+    } else if (g.offer || g.proposals.length) {
+      h += `<div class="offer panel"><h4>Schimburi</h4>`;
+      if (g.offer) {
+        h += `<div class="trade-line">Oferta ta: dai ${resMini(g.offer.give)} pentru ${resMini(g.offer.get)}</div>`;
+        g.players.forEach((p, i) => {
+          if (i === me()) return;
+          const pr = g.proposals.find((x) => x.from === i);
+          const st = g.offer.declined.includes(i) ? 'a refuzat' : pr ? (pr.counter ? 'contraofertă' : 'acceptă') : 'se gândește…';
+          if (!pr) h += `<div class="resp">${nm(i)} <span class="st">${st}</span></div>`;
+        });
+      }
+      for (const pr of g.proposals) {
+        const ok = hasRes(P().res, pr.get);
+        h += `<div class="resp">${nm(pr.from)} <span class="st">${pr.counter ? 'propune' : 'acceptă'}: îți dă ${resMini(pr.give)}, primește ${resMini(pr.get)}</span>
+          <button class="okb" data-act="accept-prop" data-id="${pr.id}" ${ok ? '' : 'disabled'}>Fă schimbul</button>
+          <button class="nob" data-act="reject-prop" data-id="${pr.id}">✕</button></div>`;
+      }
+      if (g.offer) h += `<div class="btns"><button data-act="cancel-offer">Anulează oferta</button></div>`;
+      h += '</div>';
+    }
+  }
+  $('#float').innerHTML = h;
+}
+
+// ------------------------------------------------------------------ modale
+function stepperRow(sel, key, limits, title) {
+  return `<h3>${title}</h3><div class="steppers">${RES.map((k) => `
+    <div class="stepper">${iconSVG(k, 32)}<small>${RES_NAME[k]}</small>
+      <div class="ctl"><button data-act="step" data-k="${key}" data-r="${k}" data-d="-1" ${sel[k] > 0 ? '' : 'disabled'}>−</button>
+      <span class="v">${sel[k]}</span>
+      <button data-act="step" data-k="${key}" data-r="${k}" data-d="1" ${sel[k] < limits[k] ? '' : 'disabled'}>+</button></div>
+    </div>`).join('')}</div>`;
+}
+
+function forcedModal() {
+  const g = G();
+  if (!g) return null;
+  if (g.phase === 'over') return { type: 'over' };
+  if (g.sub === 'discard' && g.discards[me()]) return { type: 'discard' };
+  if (g.sub === 'steal' && myTurn()) return { type: 'steal' };
+  return null;
+}
+
+function renderModal() {
+  const g = G();
+  const f = forcedModal();
+  const m = f || modal;
+  const bg = $('#modal-bg');
+  if (!m) { bg.hidden = true; return; }
+  // modalele de comerț se închid dacă nu mai sunt valabile
+  if (!f && g && ['trade', 'bank', 'yop', 'mono'].includes(m.type) && !(myTurn() && (g.sub === 'main' || (['yop', 'mono'].includes(m.type) && g.sub === 'preroll')))) {
+    modal = null; bg.hidden = true; return;
+  }
+  if (!f && g && m.type === 'counter' && (myTurn() || g.sub !== 'main')) { modal = null; bg.hidden = true; return; }
+  bg.hidden = false;
+  const p = g ? P() : null;
+  let h = '';
+  const close = '<button data-act="close">Închide</button>';
+  const huge = { wood: 19, brick: 19, sheep: 19, wheat: 19, ore: 19 };
+
+  switch (m.type) {
+    case 'discard': {
+      const need = g.discards[me()];
+      const key = g.rollSeq;
+      if (discardKey !== key) { discardSel = emptyRes(); discardKey = key; }
+      const n = total(discardSel);
+      const lim = {};
+      RES.forEach((k) => { lim[k] = n < need ? p.res[k] : discardSel[k]; });
+      h = `<h2>S-a dat 7 — aruncă ${need} cărți</h2><p>Ai ${p.resCount} cărți. Alege jumătate (rotunjit în jos) pentru a le returna băncii.</p>
+        ${stepperRow(discardSel, 'discard', lim, `Selectate: ${n} / ${need}`)}
+        <div class="mfoot"><button class="primary" data-act="submit-discard" ${n === need ? '' : 'disabled'}>Aruncă</button></div>`;
+      break;
+    }
+    case 'steal':
+      h = `<h2>De la cine furi?</h2><p>Primești o carte aleasă la întâmplare din mâna jucătorului.</p>
+        <div class="plist">${g.stealFrom.map((i) => `<button data-act="steal" data-p="${i}">
+          <span class="chip" style="background:${PLAYER_COLORS[g.players[i].color]}"></span>${esc(g.players[i].name)}
+          <span style="margin-left:auto;color:var(--muted)">${g.players[i].resCount} cărți</span></button>`).join('')}</div>`;
+      break;
+    case 'over': {
+      const rows = g.players.map((x, i) => ({ x, i })).sort((a, b) => b.x.vp - a.x.vp);
+      h = `<h2>🏆 ${esc(g.players[g.winner].name)} a câștigat!</h2>
+        <table class="score"><tr><th>Jucător</th><th>PV</th><th>Cavaleri</th><th>Drum</th><th>Cărți PV</th></tr>
+        ${rows.map(({ x, i }) => `<tr><td>${nm(i)}</td><td><b>${x.vp}</b></td><td>${x.knights}</td><td>${x.roadLen}</td>
+          <td>${(x.dev || []).filter((d) => d.type === 'vp').length}</td></tr>`).join('')}</table>
+        <div class="mfoot">${S.you === S.host ? '<button class="primary" data-act="reset">Joc nou cu aceiași jucători</button>' : '<p>Gazda poate porni un joc nou.</p>'}</div>`;
+      break;
+    }
+    case 'trade': {
+      const r = tradeSel;
+      const bad = !total(r.give) || !total(r.get) || RES.some((k) => r.give[k] && r.get[k]);
+      h = `<h2>Comerț cu jucătorii</h2><p>Oferta va fi trimisă tuturor. Ei pot accepta, refuza sau face contraoferte.</p>
+        ${stepperRow(r.give, 'tgive', p.res, 'Tu dai')}
+        ${stepperRow(r.get, 'tget', huge, 'Tu primești')}
+        <div class="mfoot">${close}<button class="primary" data-act="submit-trade" ${bad ? 'disabled' : ''}>Trimite oferta</button></div>`;
+      break;
+    }
+    case 'counter': {
+      const r = tradeSel;
+      const bad = !total(r.give) || !total(r.get) || RES.some((k) => r.give[k] && r.get[k]);
+      h = `<h2>Propune un schimb lui ${esc(g.players[g.current].name)}</h2><p>Doar jucătorul activ poate face schimburi în tura sa.</p>
+        ${stepperRow(r.give, 'tgive', p.res, 'Tu dai')}
+        ${stepperRow(r.get, 'tget', huge, 'Tu primești')}
+        <div class="mfoot">${close}<button class="primary" data-act="submit-counter" ${bad ? 'disabled' : ''}>Trimite propunerea</button></div>`;
+      break;
+    }
+    case 'bank': {
+      const rat = p.ratios;
+      const ok = bankSel.give && bankSel.get && bankSel.give !== bankSel.get && p.res[bankSel.give] >= rat[bankSel.give] && g.bank[bankSel.get] > 0;
+      h = `<h2>Comerț maritim</h2><p>4:1 cu banca, 3:1 cu un port generic, 2:1 cu portul resursei respective.</p>
+        <h3>Dai</h3><div class="steppers">${RES.map((k) => {
+          const can = p.res[k] >= rat[k];
+          return `<div class="stepper pick ${bankSel.give === k ? 'sel' : ''} ${can ? '' : 'dis'}" ${can ? `data-act="bgive" data-r="${k}"` : ''}>
+            ${iconSVG(k, 32)}<small>${RES_NAME[k]}</small><span class="v">${rat[k]}:1</span><small>ai ${p.res[k]}</small></div>`;
+        }).join('')}</div>
+        <h3>Primești 1</h3><div class="steppers">${RES.map((k) => {
+          const can = g.bank[k] > 0 && k !== bankSel.give;
+          return `<div class="stepper pick ${bankSel.get === k ? 'sel' : ''} ${can ? '' : 'dis'}" ${can ? `data-act="bget" data-r="${k}"` : ''}>
+            ${iconSVG(k, 32)}<small>${RES_NAME[k]}</small><small>banca: ${g.bank[k]}</small></div>`;
+        }).join('')}</div>
+        <div class="mfoot">${close}<button class="primary" data-act="submit-bank" ${ok ? '' : 'disabled'}>Schimbă</button></div>`;
+      break;
+    }
+    case 'yop': {
+      const n = total(yopSel);
+      const lim = {};
+      RES.forEach((k) => { lim[k] = n < 2 ? Math.min(2, g.bank[k]) : yopSel[k]; });
+      h = `<h2>Anul belșugului</h2><p>Alege oricare 2 resurse din bancă (pot fi identice).</p>
+        ${stepperRow(yopSel, 'yop', lim, `Alese: ${n} / 2`)}
+        <div class="mfoot">${close}<button class="primary" data-act="submit-yop" ${n === 2 ? '' : 'disabled'}>Joacă cartea</button></div>`;
+      break;
+    }
+    case 'mono':
+      h = `<h2>Monopol</h2><p>Alege o resursă. Toți ceilalți jucători îți dau toate cărțile de acel tip.</p>
+        <div class="steppers">${RES.map((k) => `<div class="stepper pick" data-act="submit-mono" data-r="${k}">${iconSVG(k, 36)}<small>${RES_NAME[k]}</small></div>`).join('')}</div>
+        <div class="mfoot">${close}</div>`;
+      break;
+    case 'costs':
+      h = `<h2>Costuri de construcție</h2><div class="costs-list">
+        <div><b>Drum (0 PV)</b>${costHTML(COST.road)}</div>
+        <div><b>Așezare (1 PV)</b>${costHTML(COST.settlement)}</div>
+        <div><b>Oraș (2 PV)</b>${costHTML(COST.city)}</div>
+        <div><b>Carte de dezvoltare</b>${costHTML(COST.dev)}</div></div>
+        <p style="margin-top:12px">Piese per jucător: 15 drumuri, 5 așezări, 4 orașe.<br>
+        Pachet dezvoltare: 14 Cavaleri, 5 Puncte de victorie, 2 Construcție de drumuri, 2 Anul belșugului, 2 Monopol.<br>
+        Rămase în pachet: <b>${g ? g.devLeft : 25}</b>.</p><div class="mfoot">${close}</div>`;
+      break;
+    case 'rules':
+      h = `<h2>Reguli pe scurt</h2><div class="rules"><ul>
+        <li><b>Scop:</b> primul care are <b>10 puncte de victorie</b> în tura sa câștigă.</li>
+        <li><b>Plasare inițială:</b> fiecare pune o așezare + un drum, apoi în ordine inversă încă o pereche. A doua așezare îți dă câte o resursă de la fiecare teren vecin.</li>
+        <li><b>Regula distanței:</b> nicio așezare nu poate fi la o singură latură distanță de alta.</li>
+        <li><b>Producție:</b> la fiecare aruncare, terenurile cu numărul ieșit produc: 1 resursă pentru o așezare, 2 pentru un oraș. Terenul cu hoțul nu produce. Dacă banca nu are destul dintr-o resursă pentru toți, nu primește nimeni (decât dacă e un singur beneficiar).</li>
+        <li><b>7:</b> cine are peste 7 cărți aruncă jumătate. Jucătorul activ mută hoțul și fură o carte de la un jucător vecin cu acel teren.</li>
+        <li><b>Comerț:</b> doar jucătorul activ face schimburi, după aruncarea zarurilor. Nu se dau cărți gratuit. Banca: 4:1, porturi 3:1 sau 2:1.</li>
+        <li><b>Construcții:</b> drumurile trebuie legate de rețeaua ta; așezările noi trebuie să fie pe drumul tău. Orașul înlocuiește o așezare.</li>
+        <li><b>Cărți de dezvoltare:</b> maximum una jucată pe tură, oricând în tura ta (și înainte de zaruri), dar nu în tura în care ai cumpărat-o. Punctele de victorie rămân ascunse.</li>
+        <li><b>Cel mai lung drum</b> (minimum 5 segmente continue) și <b>Cea mai mare armată</b> (minimum 3 cavaleri) valorează câte 2 PV. Pentru a le lua, trebuie să-l depășești pe deținător. O așezare străină poate întrerupe un drum.</li>
+        </ul></div><div class="mfoot">${close}</div>`;
+      break;
+  }
+  $('#modal').innerHTML = h;
+}
+
+// ------------------------------------------------------------------ evenimente (delegare)
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const d = el.dataset;
+  const g = G();
+  switch (d.act) {
+    case 'roll': act({ type: 'roll' }); break;
+    case 'end': act({ type: 'endTurn' }); break;
+    case 'endRB': act({ type: 'endRoadBuilding' }); break;
+    case 'buyDev': act({ type: 'buyDev' }); break;
+    case 'mode': mode = mode === d.m ? null : d.m; render(); break;
+    case 'trade': tradeSel = { give: emptyRes(), get: emptyRes() }; modal = { type: 'trade' }; renderModal(); break;
+    case 'bank': bankSel = { give: null, get: null }; modal = { type: 'bank' }; renderModal(); break;
+    case 'propose':
+      tradeSel = g.offer ? { give: { ...g.offer.get }, get: { ...g.offer.give } } : { give: emptyRes(), get: emptyRes() };
+      RES.forEach((k) => { tradeSel.give[k] = Math.min(tradeSel.give[k], P().res[k]); });
+      modal = { type: 'counter' };
+      renderModal();
+      break;
+    case 'play':
+      if (d.card === 'yearOfPlenty') { yopSel = emptyRes(); modal = { type: 'yop' }; renderModal(); }
+      else if (d.card === 'monopoly') { modal = { type: 'mono' }; renderModal(); }
+      else act({ type: 'playDev', card: d.card });
+      break;
+    case 'step': {
+      const target = { discard: discardSel, tgive: tradeSel.give, tget: tradeSel.get, yop: yopSel }[d.k];
+      target[d.r] = Math.max(0, target[d.r] + Number(d.d));
+      renderModal();
+      break;
+    }
+    case 'bgive': bankSel.give = d.r; if (bankSel.get === d.r) bankSel.get = null; renderModal(); break;
+    case 'bget': bankSel.get = d.r; renderModal(); break;
+    case 'submit-discard': act({ type: 'discard', res: discardSel }); break;
+    case 'submit-trade': act({ type: 'offer', give: tradeSel.give, get: tradeSel.get }); modal = null; renderModal(); break;
+    case 'submit-counter': send({ t: 'action', a: { type: 'propose', give: tradeSel.give, get: tradeSel.get } }); modal = null; renderModal(); break;
+    case 'submit-bank': act({ type: 'bankTrade', give: bankSel.give, get: bankSel.get }); break;
+    case 'submit-yop': {
+      const list = RES.flatMap((k) => Array(yopSel[k]).fill(k));
+      act({ type: 'playDev', card: 'yearOfPlenty', r1: list[0], r2: list[1] });
+      modal = null; renderModal();
+      break;
+    }
+    case 'submit-mono': act({ type: 'playDev', card: 'monopoly', r: d.r }); modal = null; renderModal(); break;
+    case 'steal': act({ type: 'steal', victim: Number(d.p) }); break;
+    case 'accept-offer': act({ type: 'respond', accept: true }); break;
+    case 'decline-offer': act({ type: 'respond', accept: false }); break;
+    case 'withdraw': act({ type: 'withdraw' }); break;
+    case 'accept-prop': act({ type: 'acceptProposal', id: Number(d.id) }); break;
+    case 'reject-prop': act({ type: 'rejectProposal', id: Number(d.id) }); break;
+    case 'cancel-offer': act({ type: 'cancelOffer' }); break;
+    case 'reset': send({ t: 'reset' }); break;
+    case 'close': modal = null; renderModal(); break;
+  }
+});
+$('#modal-bg').addEventListener('click', (e) => {
+  if (e.target.id === 'modal-bg' && !forcedModal()) { modal = null; renderModal(); }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (modal && !forcedModal()) { modal = null; renderModal(); }
+    else if (mode) { mode = null; render(); }
+  }
+});
+
+// ------------------------------------------------------------------ zaruri
+const PIPS = { 1: [5], 2: [1, 9], 3: [1, 5, 9], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] };
+const FACE_T = { 1: 'translateZ(23px)', 6: 'rotateY(180deg) translateZ(23px)', 3: 'rotateY(90deg) translateZ(23px)',
+  4: 'rotateY(-90deg) translateZ(23px)', 2: 'rotateX(90deg) translateZ(23px)', 5: 'rotateX(-90deg) translateZ(23px)' };
+const SHOW = { 1: [0, 0], 6: [0, 180], 3: [0, -90], 4: [0, 90], 2: [-90, 0], 5: [90, 0] };
+for (const [id, red] of [['#die1', false], ['#die2', true]]) {
+  $(id).innerHTML = [1, 2, 3, 4, 5, 6].map((v) => `<div class="f ${red ? 'red' : ''}" style="transform:${FACE_T[v]}">${
+    PIPS[v].map((c) => `<i style="grid-area:${Math.ceil(c / 3)} / ${((c - 1) % 3) + 1}"></i>`).join('')}</div>`).join('');
+}
+const spin = { die1: [0, 0], die2: [0, 0] };
+function animateDice([a, b], animate) {
+  [['die1', a], ['die2', b]].forEach(([id, v]) => {
+    const el = document.getElementById(id);
+    const [x, y] = SHOW[v];
+    const s = spin[id];
+    const turns = animate ? 2 + Math.floor(Math.random() * 2) : 0;
+    // păstrează rotațiile cumulate pentru o animație continuă
+    s[0] = Math.ceil(s[0] / 360) * 360 + turns * 360 + x;
+    s[1] = Math.ceil(s[1] / 360) * 360 + turns * 360 + y;
+    el.style.transition = animate ? '' : 'none';
+    el.style.transform = `rotateX(${s[0]}deg) rotateY(${s[1]}deg)`;
+  });
+}
+
+// ------------------------------------------------------------------ anunțuri pe ecran
+let lastEventId = null;
+const annQueue = [];
+let annBusy = false;
+
+function processEvents(evs) {
+  const max = evs.length ? evs[evs.length - 1].id : 0;
+  if (lastEventId === null) { lastEventId = max; return; } // nu repeta evenimentele vechi la conectare
+  for (const e of evs) if (e.id > lastEventId) annQueue.push(e);
+  lastEventId = Math.max(lastEventId, max);
+  pumpAnn();
+}
+
+function pumpAnn() {
+  if (annBusy || !annQueue.length || !G()) return;
+  annBusy = true;
+  const e = annQueue.shift();
+  const el = document.createElement('div');
+  el.className = 'ann';
+  el.innerHTML = annHTML(e);
+  $('#announce').appendChild(el);
+  const dur = annQueue.length ? 2000 : 3300;
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => { el.remove(); annBusy = false; pumpAnn(); }, 350);
+  }, dur);
+}
+
+const bigRes = (r) => RES.filter((k) => r[k] > 0).map((k) => `<span class="big">${iconSVG(k, 24)}${r[k]}</span>`).join(' ');
+const bigOne = (k, n) => `<span class="big">${iconSVG(k, 24)}${n}</span>`;
+
+function annHTML(e) {
+  if (e.kind === 'trade') {
+    return `<div class="kind">Schimb între jucători</div>
+      <div class="title">${nm(e.a)} <span class="arrow">⇄</span> ${nm(e.b)}</div>
+      <div class="line">${nm(e.a)} dă ${bigRes(e.aGives)}</div>
+      <div class="line">${nm(e.b)} dă ${bigRes(e.bGives)}</div>`;
+  }
+  if (e.kind === 'bank') {
+    const kind = e.via === 'bank' ? 'Comerț cu banca (4:1)' : e.via === 'any' ? 'Comerț prin port (3:1)' : `Comerț prin portul de ${RES_NAME[e.give].toLowerCase()} (2:1)`;
+    return `<div class="kind">${kind}</div>
+      <div class="title">${nm(e.p)}</div>
+      <div class="line">${bigOne(e.give, e.n)} <span class="arrow">→</span> ${bigOne(e.get, 1)}</div>`;
+  }
+  if (e.kind === 'dev') {
+    let detail = '';
+    if (e.card === 'knight') detail = 'Mută hoțul și fură o carte';
+    else if (e.card === 'roadBuilding') detail = e.n ? `Construiește ${e.n === 1 ? 'un drum gratuit' : e.n + ' drumuri gratuite'}` : 'Nu are unde construi drumuri';
+    else if (e.card === 'yearOfPlenty') detail = `Ia din bancă ${bigRes(e.gain)}`;
+    else if (e.card === 'monopoly') detail = `Ia de la toți ceilalți toate cărțile de ${RES_NAME[e.r].toLowerCase()}: ${bigOne(e.r, e.n)}`;
+    return `<div class="kind">Carte de dezvoltare jucată</div>
+      <div class="cardart ${e.card}"><div class="ico">${iconSVG(e.card, 46)}</div></div>
+      <div class="title">${nm(e.p)} a jucat ${DEV_NAME[e.card]}</div>
+      <div class="line">${detail}</div>`;
+  }
+  return '';
+}
+
+// ------------------------------------------------------------------ mesaje
+function toast(text, cls = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + cls;
+  t.textContent = text;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), cls === 'err' ? 3500 : 2600);
+}
+
+let audio;
+function ding(big) {
+  try {
+    audio = audio || new AudioContext();
+    const notes = big ? [523, 659, 784, 1046] : [660, 880];
+    notes.forEach((f, i) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = 'sine';
+      o.frequency.value = f;
+      const t = audio.currentTime + i * 0.12;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+      o.connect(g).connect(audio.destination);
+      o.start(t);
+      o.stop(t + 0.55);
+    });
+  } catch {}
+}

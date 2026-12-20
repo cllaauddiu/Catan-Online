@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hexterra</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 2 58 17v30L32 62 6 47V17z' fill='%23e9c46a'/%3E%3Cpath d='M32 14 47 23v18L32 50 17 41V23z' fill='%233f7a37'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+  </script>
+</head>
+<body>
+  <div id="scene"></div>
+  <div id="loading">Se generează insula…</div>
+
+  <!-- ===================== LOBBY ===================== -->
+  <div id="lobby" class="screen" hidden>
+    <div class="lobby-card">
+      <h1>Hexterra</h1>
+      <p class="tag">Colonizează insula. Comerț, construcții, strategie — 3 sau 4 jucători.</p>
+
+      <div id="lobby-start">
+        <button id="btn-rejoin" class="primary big" hidden></button>
+        <label>Numele tău
+          <input id="in-name" maxlength="18" placeholder="ex. Andrei" autocomplete="nickname">
+        </label>
+        <button id="btn-create" class="primary big">Creează o cameră nouă</button>
+        <div class="or"><span>sau intră la prieteni</span></div>
+        <div class="row">
+          <input id="in-code" maxlength="5" placeholder="COD" class="code-in">
+          <button id="btn-join" class="big">Intră</button>
+        </div>
+      </div>
+
+      <div id="lobby-room" hidden>
+        <div class="room-code">Camera <b id="room-code"></b></div>
+        <div class="invite">
+          <input id="invite-link" readonly>
+          <button id="btn-copy">Copiază link</button>
+        </div>
+        <p class="hint">Trimite linkul prietenilor. Jocul pornește când sunteți 3 sau 4.</p>
+        <ul id="lobby-players"></ul>
+        <div class="colors-label">Culoarea ta:</div>
+        <div id="lobby-colors"></div>
+        <div class="row">
+          <button id="btn-leave">Ieși</button>
+          <button id="btn-start" class="primary big">Începe jocul</button>
+        </div>
+        <p id="lobby-wait" class="hint"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== JOC ===================== -->
+  <div id="hud" hidden>
+    <div id="players"></div>
+    <div id="banner"></div>
+
+    <div id="side" class="panel">
+      <div class="tabs">
+        <button data-tab="log" class="on">Jurnal</button>
+        <button data-tab="chat">Chat <span id="chat-dot" hidden>●</span></button>
+        <button id="btn-costs" title="Costuri de construcție">Costuri</button>
+        <button id="btn-rules" title="Reguli">Reguli</button>
+      </div>
+      <div id="log" class="pane"></div>
+      <div id="chat" class="pane" hidden>
+        <div id="chat-msgs"></div>
+        <form id="chat-form"><input id="chat-in" maxlength="300" placeholder="Scrie un mesaj…" autocomplete="off"></form>
+      </div>
+    </div>
+
+    <div id="float"></div>
+
+    <div id="bottom">
+      <div id="hand-wrap" class="panel">
+        <div id="hand"></div>
+        <div id="devcards"></div>
+      </div>
+      <div id="controls" class="panel">
+        <div id="dice-box">
+          <div class="die" id="die1"></div>
+          <div class="die" id="die2"></div>
+        </div>
+        <div id="actions"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="announce"></div>
+  <div id="modal-bg" hidden><div id="modal"></div></div>
+  <div id="toasts"></div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

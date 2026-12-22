@@ -1,6 +1,8 @@
 // Reguli comune (validarea plasărilor, drumul cel mai lung, rate de schimb).
 // Folosite de server (autoritar) și de browser (pentru a arăta locurile valide).
-import { GEO } from './board.js';
+import { geoFor } from './board.js';
+
+const geo = (st) => geoFor(st.board);
 
 export const RES = ['wood', 'brick', 'sheep', 'wheat', 'ore'];
 
@@ -35,7 +37,7 @@ const bAt = (st, v) => st.buildings[v];
 const rAt = (st, e) => st.roads[e];
 
 export function distanceOk(st, v) {
-  return GEO.vertices[v].adj.every((a) => !bAt(st, a));
+  return geo(st).vertices[v].adj.every((a) => !bAt(st, a));
 }
 
 export function canSettleSetup(st, v) {
@@ -43,11 +45,12 @@ export function canSettleSetup(st, v) {
 }
 
 export function canSettle(st, p, v) {
-  return canSettleSetup(st, v) && GEO.vertices[v].edges.some((e) => rAt(st, e) === p);
+  return canSettleSetup(st, v) && geo(st).vertices[v].edges.some((e) => rAt(st, e) === p);
 }
 
 export function canRoad(st, p, e, setupVertex = null) {
   if (rAt(st, e) !== undefined && rAt(st, e) !== null) return false;
+  const GEO = geo(st);
   const [a, b] = GEO.edges[e].v;
   if (setupVertex !== null && setupVertex !== undefined) return a === setupVertex || b === setupVertex;
   return [a, b].some((v) => {
@@ -63,12 +66,13 @@ export function canCity(st, p, v) {
   return !!b && b.p === p && b.type === 'settlement';
 }
 
-export const validSettlementSetup = (st) => GEO.vertices.filter((v) => canSettleSetup(st, v.id)).map((v) => v.id);
-export const validSettlements = (st, p) => GEO.vertices.filter((v) => canSettle(st, p, v.id)).map((v) => v.id);
-export const validRoads = (st, p, sv = null) => GEO.edges.filter((e) => canRoad(st, p, e.id, sv)).map((e) => e.id);
-export const validCities = (st, p) => GEO.vertices.filter((v) => canCity(st, p, v.id)).map((v) => v.id);
+export const validSettlementSetup = (st) => geo(st).vertices.filter((v) => canSettleSetup(st, v.id)).map((v) => v.id);
+export const validSettlements = (st, p) => geo(st).vertices.filter((v) => canSettle(st, p, v.id)).map((v) => v.id);
+export const validRoads = (st, p, sv = null) => geo(st).edges.filter((e) => canRoad(st, p, e.id, sv)).map((e) => e.id);
+export const validCities = (st, p) => geo(st).vertices.filter((v) => canCity(st, p, v.id)).map((v) => v.id);
 
 export function longestRoad(st, p) {
+  const GEO = geo(st);
   const mine = new Set();
   for (const k of Object.keys(st.roads)) if (st.roads[k] === p) mine.add(Number(k));
   if (!mine.size) return 0;
@@ -93,6 +97,7 @@ export function longestRoad(st, p) {
 }
 
 export function tradeRatios(st, p) {
+  const GEO = geo(st);
   const r = { wood: 4, brick: 4, sheep: 4, wheat: 4, ore: 4 };
   for (const h of st.board.harbors) {
     const [a, b] = GEO.edges[h.edge].v;

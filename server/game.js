@@ -1,9 +1,10 @@
-// Motorul de reguli (autoritar). Toată logica jocului de bază, 3–4 jucători.
+// Motorul de reguli (autoritar). Jocul de bază (3–4 jucători) și extensia pentru 5–6 jucători
+// (tablă de 30 de hexagoane, 11 porturi, bancă și pachet mai mari, faza specială de construcție).
 import { randomInt } from 'crypto';
-import { GEO } from '../shared/board.js';
+import { GEO_BASE, GEO_BIG, geoFor } from '../shared/board.js';
 import {
   RES, RES_NAME, TERRAIN_RES, COST, DEV_NAME, emptyRes, total, hasRes,
-  canSettle, canSettleSetup, canRoad, canCity, validRoads, longestRoad, tradeRatios,
+  canSettle, canSettleSetup, canRoad, canCity, validRoads, validSettlements, validCities, longestRoad, tradeRatios,
 } from '../shared/rules.js';
 
 const rnd = (n) => randomInt(n);
@@ -38,21 +39,23 @@ function move(from, to, c) {
 }
 
 // ---------------------------------------------------------------- tabla
-function genBoard() {
-  const terr = shuffle([
-    'forest', 'forest', 'forest', 'forest',
-    'pasture', 'pasture', 'pasture', 'pasture',
-    'fields', 'fields', 'fields', 'fields',
-    'hills', 'hills', 'hills',
-    'mountains', 'mountains', 'mountains',
-    'desert',
-  ]);
-  // Deșertul nu stă niciodată pe margine: îl mutăm pe unul din cele 7 hexagoane interioare.
-  const inner = GEO.hexes.filter((h) => Math.max(Math.abs(h.q), Math.abs(h.r), Math.abs(h.q + h.r)) <= 1).map((h) => h.id);
-  const d = terr.indexOf('desert');
-  const target = inner[rnd(inner.length)];
-  [terr[d], terr[target]] = [terr[target], terr[d]];
-  const nums = [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12];
+const rep = (x, n) => Array(n).fill(x);
+
+function genBoard(big) {
+  const GEO = big ? GEO_BIG : GEO_BASE;
+  const land = shuffle(big
+    ? [...rep('forest', 6), ...rep('pasture', 6), ...rep('fields', 6), ...rep('hills', 5), ...rep('mountains', 5)]
+    : [...rep('forest', 4), ...rep('pasture', 4), ...rep('fields', 4), ...rep('hills', 3), ...rep('mountains', 3)]);
+  // Deșertul nu stă niciodată pe margine: e pe un hexagon interior (în extensie, două deșerturi nevecine).
+  const deserts = [];
+  for (let k = 0; k < (big ? 2 : 1); k++) {
+    const free = GEO.inner.filter((h) => !deserts.includes(h) && !deserts.some((d) => GEO.hexes[d].neighbors.includes(h)));
+    deserts.push(free[rnd(free.length)]);
+  }
+  const terr = GEO.hexes.map((h) => (deserts.includes(h.id) ? 'desert' : land.pop()));
+  const nums = big
+    ? [2, 2, ...[3, 4, 5, 6, 8, 9, 10, 11].flatMap((n) => rep(n, 3)), 12, 12]
+    : [2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12];
   const red = (n) => n === 6 || n === 8;
   let hexes;
   for (;;) {
@@ -65,7 +68,9 @@ function genBoard() {
     );
     if (!bad) break;
   }
-  const types = shuffle(['any', 'any', 'any', 'any', 'wood', 'brick', 'sheep', 'wheat', 'ore']);
+  const types = shuffle(big
+    ? [...rep('any', 5), 'wood', 'brick', 'sheep', 'sheep', 'wheat', 'ore']
+    : [...rep('any', 4), 'wood', 'brick', 'sheep', 'wheat', 'ore']);
   const harbors = GEO.harborEdges.map((e, i) => ({ edge: e, type: types[i] }));
   return { hexes, harbors };
 }
@@ -83,11 +88,13 @@ function log(g, text, to = null) {
 
 // ---------------------------------------------------------------- creare
 export function createGame(seats) {
-  const board = genBoard();
+  const big = seats.length > 4; // extensia pentru 5–6 jucători
+  const board = genBoard(big);
   const deck = [];
-  for (let i = 0; i < 14; i++) deck.push('knight');
+  for (let i = 0; i < (big ? 20 : 14); i++) deck.push('knight');
   for (let i = 0; i < 5; i++) deck.push('vp');
-  for (let i = 0; i < 2; i++) deck.push('roadBuilding', 'yearOfPlenty', 'monopoly');
+  for (let i = 0; i < (big ? 3 : 2); i++) deck.push('roadBuilding', 'yearOfPlenty', 'monopoly');
+  const B = big ? 24 : 19;
 
   const g = {
     phase: 'setup',
@@ -99,8 +106,11 @@ export function createGame(seats) {
     })),
     buildings: {},
     roads: {},
-    bank: { wood: 19, brick: 19, sheep: 19, wheat: 19, ore: 19 },
+    big,
+    bank: { wood: B, brick: B, sheep: B, wheat: B, ore: B },
     devDeck: shuffle(deck),
+    turnOwner: 0, // în faza specială de construcție, `current` e constructorul, iar acesta e jucătorul a cărui tură s-a încheiat
+    specialQueue: [],
     current: 0,
     turnNo: 0,
     sub: 'setupSettlement',
@@ -147,6 +157,7 @@ export function createGame(seats) {
   for (let i = 0; i < n; i++) order.push((first + i) % n);
   g.setupOrder = [...order, ...order.slice().reverse()];
   g.current = g.setupOrder[0];
+  if (big) log(g, 'Extensia pentru 5–6 jucători: după fiecare tură, al treilea jucător la rând după cel care a terminat tura are faza specială de construcție — poate construi sau cumpăra cărți (fără comerț).');
   log(g, `@${first} începe. Fiecare jucător plasează o așezare și un drum, apoi în ordine inversă încă o pereche.`);
   return g;
 }
@@ -162,7 +173,8 @@ export function vp(g, p, hidden) {
 }
 
 function checkWin(g) {
-  if (g.phase !== 'play') return;
+  // se câștigă doar în tura proprie (nu în faza specială de construcție)
+  if (g.phase !== 'play' || g.sub === 'special') return;
   const p = g.current;
   if (vp(g, p, true) >= 10) {
     g.phase = 'over';
@@ -206,6 +218,7 @@ function updateArmy(g, p) {
 // ---------------------------------------------------------------- producție
 function produce(g, s) {
   const gain = g.players.map(() => emptyRes());
+  const GEO = geoFor(g.board);
   g.board.hexes.forEach((h, i) => {
     if (h.number !== s || i === g.robber) return;
     const r = TERRAIN_RES[h.type];
@@ -259,6 +272,7 @@ function nextSetup(g) {
   if (g.setupIdx >= g.setupOrder.length) {
     g.phase = 'play';
     g.current = g.setupOrder[0];
+    g.turnOwner = g.current;
     g.turnNo = 1;
     g.sub = 'preroll';
     log(g, `Plasarea inițială s-a încheiat. @${g.current} aruncă primul zarurile.`);
@@ -277,14 +291,36 @@ function tradeTerms(give, get) {
 // ---------------------------------------------------------------- acțiuni
 export function act(g, p, a) {
   const err = act0(g, p, a);
-  if (!err) checkWin(g);
+  if (!err) {
+    // în faza specială, când constructorul nu mai poate face nimic, trece automat mai departe
+    if (g.sub === 'special' && !canAfford(g, g.current)) advanceSpecial(g);
+    autoDecline(g);
+    checkWin(g);
+  }
   return err;
+}
+
+// Cine nu are cărțile cerute în oferta jucătorului activ o refuză automat.
+// (Poate trimite în continuare o contraofertă cu ce are.)
+function autoDecline(g) {
+  const o = g.offer;
+  if (!o || g.phase !== 'play' || g.sub !== 'main') return;
+  g.players.forEach((X, i) => {
+    if (i === g.current || o.declined.includes(i)) return;
+    if (g.proposals.some((x) => x.from === i)) return;
+    if (!hasRes(X.res, o.get)) {
+      o.declined.push(i);
+      if (!o.auto.includes(i)) o.auto.push(i);
+    }
+  });
 }
 
 function act0(g, p, a) {
   if (!a || typeof a.type !== 'string') return 'Acțiune invalidă.';
   if (g.phase === 'over') return 'Jocul s-a terminat.';
   const P = g.players[p];
+  const GEO = geoFor(g.board);
+  const build = g.sub === 'main' || g.sub === 'special'; // se poate construi
 
   // --- acțiuni care nu depind de rând
   if (a.type === 'discard') {
@@ -324,7 +360,10 @@ function act0(g, p, a) {
     if (!hasRes(P.res, give)) return 'Nu ai cărțile pe care le oferi.';
     g.proposals = g.proposals.filter((x) => x.from !== p);
     g.proposals.push({ id: ++g.propSeq, from: p, give, get, counter: a.type === 'propose' });
-    if (g.offer) g.offer.declined = g.offer.declined.filter((x) => x !== p);
+    if (g.offer) {
+      g.offer.declined = g.offer.declined.filter((x) => x !== p);
+      g.offer.auto = g.offer.auto.filter((x) => x !== p);
+    }
     return null;
   }
 
@@ -356,7 +395,7 @@ function act0(g, p, a) {
         updateLongest(g);
         return null;
       }
-      if (g.sub !== 'main') return 'Nu poți construi acum.';
+      if (!build) return 'Nu poți construi acum.';
       if (P.pieces.settlement <= 0) return 'Nu mai ai așezări disponibile.';
       if (!hasRes(P.res, COST.settlement)) return 'Nu ai destule resurse.';
       if (!canSettle(g, p, v)) return 'Loc invalid pentru așezare.';
@@ -393,7 +432,7 @@ function act0(g, p, a) {
         updateLongest(g);
         return null;
       }
-      if (g.sub !== 'main') return 'Nu poți construi acum.';
+      if (!build) return 'Nu poți construi acum.';
       if (!hasRes(P.res, COST.road)) return 'Nu ai destule resurse.';
       if (!canRoad(g, p, e)) return 'Loc invalid pentru drum.';
       move(P.res, g.bank, COST.road);
@@ -405,7 +444,7 @@ function act0(g, p, a) {
     }
     case 'city': {
       const v = Number(a.v);
-      if (g.phase !== 'play' || g.sub !== 'main') return 'Nu poți construi acum.';
+      if (g.phase !== 'play' || !build) return 'Nu poți construi acum.';
       if (P.pieces.city <= 0) return 'Nu mai ai orașe disponibile.';
       if (!hasRes(P.res, COST.city)) return 'Nu ai destule resurse.';
       if (!canCity(g, p, v)) return 'Un oraș se construiește doar peste propria așezare.';
@@ -478,7 +517,7 @@ function act0(g, p, a) {
       return null;
     }
     case 'buyDev': {
-      if (g.sub !== 'main') return 'Nu poți cumpăra acum.';
+      if (!build) return 'Nu poți cumpăra acum.';
       if (!g.devDeck.length) return 'Nu mai sunt cărți de dezvoltare.';
       if (!hasRes(P.res, COST.dev)) return 'Nu ai destule resurse.';
       move(P.res, g.bank, COST.dev);
@@ -568,7 +607,7 @@ function act0(g, p, a) {
       const e = tradeTerms(give, get);
       if (e) return e;
       if (!hasRes(P.res, give)) return 'Nu ai cărțile pe care le oferi.';
-      g.offer = { give, get, declined: [] };
+      g.offer = { give, get, declined: [], auto: [] };
       g.proposals = [];
       log(g, `@${p} oferă ${resList(give)} pentru ${resList(get)}.`);
       return null;
@@ -601,17 +640,58 @@ function act0(g, p, a) {
       if (g.sub !== 'main') return 'Nu poți încheia tura acum.';
       g.offer = null;
       g.proposals = [];
-      g.current = (g.current + 1) % g.players.length;
-      g.turnNo++;
-      g.sub = 'preroll';
-      g.rolled = false;
-      g.devPlayed = false;
-      g.lastGain = null;
-      log(g, `— Rândul lui @${g.current} —`);
+      if (g.big) {
+        // extensia 5–6: al treilea jucător la rând după cel care a terminat tura poate construi
+        // înainte de tura următoare (regula casei)
+        g.turnOwner = p;
+        g.specialQueue = [(p + 3) % g.players.length];
+        advanceSpecial(g);
+      } else {
+        nextTurn(g);
+      }
+      return null;
+    }
+    case 'endSpecial': {
+      if (g.sub !== 'special') return 'Nu este faza specială de construcție.';
+      advanceSpecial(g);
       return null;
     }
   }
   return 'Acțiune necunoscută.';
+}
+
+function nextTurn(g) {
+  g.current = (g.turnOwner + 1) % g.players.length;
+  g.turnOwner = g.current;
+  g.specialQueue = [];
+  g.turnNo++;
+  g.sub = 'preroll';
+  g.rolled = false;
+  g.devPlayed = false;
+  g.lastGain = null;
+  log(g, `— Rândul lui @${g.current} —`);
+}
+
+// Poate jucătorul să construiască sau să cumpere ceva acum?
+function canAfford(g, p) {
+  const P = g.players[p];
+  return (P.pieces.road > 0 && hasRes(P.res, COST.road) && validRoads(g, p).length > 0) ||
+    (P.pieces.settlement > 0 && hasRes(P.res, COST.settlement) && validSettlements(g, p).length > 0) ||
+    (P.pieces.city > 0 && hasRes(P.res, COST.city) && validCities(g, p).length > 0) ||
+    (g.devDeck.length > 0 && hasRes(P.res, COST.dev));
+}
+
+// Trece la următorul jucător din faza specială; cine nu-și permite nimic este sărit automat.
+function advanceSpecial(g) {
+  while (g.specialQueue.length) {
+    const p = g.specialQueue.shift();
+    if (canAfford(g, p)) {
+      g.current = p;
+      g.sub = 'special';
+      return;
+    }
+  }
+  nextTurn(g);
 }
 
 // ---------------------------------------------------------------- vedere per jucător
@@ -626,6 +706,8 @@ export function viewFor(g, me) {
     bank: g.bank,
     devLeft: g.devDeck.length,
     current: g.current,
+    big: g.big,
+    turnOwner: g.turnOwner,
     turnNo: g.turnNo,
     sub: g.sub,
     setupVertex: g.setupVertex,

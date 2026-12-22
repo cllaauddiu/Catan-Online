@@ -1,15 +1,9 @@
-// Geometria tablei: 19 hexagoane de uscat (raza 2), 54 de intersecții, 72 de laturi.
-// Folosită atât de server, cât și de browser.
+// Geometria tablei. Două variante:
+//  - de bază (3–4 jucători): 19 hexagoane de uscat (raza 2), 54 de intersecții, 72 de laturi, 9 porturi;
+//  - extensia pentru 5–6 jucători: 30 de hexagoane (rânduri 3-4-5-6-5-4-3), 11 porturi.
+// Folosită atât de server, cât și de browser. Varianta se deduce din numărul de hexagoane al tablei.
 
 export const SQRT3 = Math.sqrt(3);
-
-export const LAND = [];
-for (let r = -2; r <= 2; r++) {
-  for (let q = -2; q <= 2; q++) {
-    const s = -q - r;
-    if (Math.abs(s) <= 2) LAND.push([q, r]);
-  }
-}
 
 export function hexCenter(q, r) {
   return [SQRT3 * (q + r / 2), 1.5 * r];
@@ -17,12 +11,37 @@ export function hexCenter(q, r) {
 
 const key = (x, z) => Math.round(x * 1000) + ',' + Math.round(z * 1000);
 
-function buildGeometry() {
+function landBase() {
+  const land = [];
+  for (let r = -2; r <= 2; r++) {
+    for (let q = -2; q <= 2; q++) {
+      if (Math.abs(-q - r) <= 2) land.push([q, r]);
+    }
+  }
+  return land;
+}
+
+// rânduri de 3, 4, 5, 6, 5, 4, 3 hexagoane
+function landBig() {
+  const land = [];
+  for (let r = -3; r <= 3; r++) {
+    const n = 6 - Math.abs(r);
+    for (let k = 0; k < n; k++) land.push([k - (n - 1) / 2 + 0.5 - r / 2, r]);
+  }
+  return land;
+}
+
+function buildGeometry(land, harborCount) {
   const hexes = [], vertices = [], edges = [];
   const vmap = new Map(), emap = new Map();
 
-  LAND.forEach(([q, r], i) => {
-    const [cx, cz] = hexCenter(q, r);
+  // centrăm tabla în origine
+  const cs = land.map(([q, r]) => hexCenter(q, r));
+  const mx = cs.reduce((s, c) => s + c[0], 0) / cs.length;
+  const mz = cs.reduce((s, c) => s + c[1], 0) / cs.length;
+
+  land.forEach(([q, r], i) => {
+    const cx = cs[i][0] - mx, cz = cs[i][1] - mz;
     const h = { id: i, q, r, x: cx, z: cz, vertices: [], edges: [], neighbors: [] };
     for (let k = 0; k < 6; k++) {
       const a = (Math.PI / 180) * (60 * k - 30);
@@ -73,10 +92,23 @@ function buildGeometry() {
   const coast = edges
     .filter((e) => e.hexes.length === 1)
     .sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
-  // 9 porturi distribuite pe cele 30 de laturi de coastă (pauze 3,3,4,...)
-  const harborEdges = [0, 3, 6, 10, 13, 16, 20, 23, 26].map((i) => coast[i].id);
+  // porturile distribuite cât mai uniform pe coastă
+  // (pentru tabla de bază: 30 de laturi, pauze 3,3,4,... — exact ca înainte)
+  const harborEdges = harborCount === 9
+    ? [0, 3, 6, 10, 13, 16, 20, 23, 26].map((i) => coast[i].id)
+    : Array.from({ length: harborCount }, (_, i) => coast[Math.round((i * coast.length) / harborCount)].id);
 
-  return { hexes, vertices, edges, coast: coast.map((e) => e.id), harborEdges };
+  // hexagoanele interioare (6 vecini) — deșertul stă doar acolo
+  const inner = hexes.filter((h) => h.neighbors.length === 6).map((h) => h.id);
+  // cât de departe ajunge uscatul (pentru plajă, cameră, umbre)
+  const extent = Math.max(...vertices.map((v) => Math.hypot(v.x, v.z)));
+
+  return { hexes, vertices, edges, coast: coast.map((e) => e.id), harborEdges, inner, extent };
 }
 
-export const GEO = buildGeometry();
+export const GEO_BASE = buildGeometry(landBase(), 9);
+export const GEO_BIG = buildGeometry(landBig(), 11);
+// compatibilitate: GEO = tabla de bază
+export const GEO = GEO_BASE;
+
+export const geoFor = (board) => (board && board.hexes.length > GEO_BASE.hexes.length ? GEO_BIG : GEO_BASE);

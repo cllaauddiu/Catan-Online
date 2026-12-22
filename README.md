@@ -1,6 +1,6 @@
 # Hexterra
 
-Joc de strategie online pentru **3–4 jucători**: colonizezi o insulă hexagonală, colectezi
+Joc de strategie online pentru **3–4 jucători** (sau **5–6** cu extensia): colonizezi o insulă hexagonală, colectezi
 lemn, cărămidă, oi, grâu și minereu, faci comerț și construiești drumuri, așezări și orașe.
 Primul care ajunge la **10 puncte de victorie** câștigă.
 
@@ -11,8 +11,14 @@ Tabla este 3D (cer, apă cu reflexii, relief, umbre), se rotește cu mouse-ul
 
 1. Ai nevoie de [Node.js](https://nodejs.org) (versiunea LTS). E deja instalat pe acest calculator.
 2. Dublu-click pe **`start.bat`**. Se deschide browserul la `http://localhost:3000`.
-3. Scrie-ți numele → **Creează o cameră nouă** → trimite linkul prietenilor.
-4. Când sunteți 3 sau 4, gazda apasă **Începe jocul**.
+3. Scrie-ți numele → alege **Joc de bază** (3–4 jucători) sau **Extensie 5–6** → **Creează o cameră nouă** → trimite linkul prietenilor.
+   Gazda poate schimba tipul și din cameră, înainte de start.
+4. Când sunteți destui (3–4 la jocul de bază, 5–6 la extensie), gazda apasă **Începe jocul**.
+
+**Extensia 5–6:** tablă de 30 de terenuri (2 deșerturi), 11 porturi, bancă de 24 din fiecare resursă,
+34 de cărți de dezvoltare și culorile verde și maro. După fiecare tură urmează **faza specială de construcție** pentru **al treilea jucător la rând**
+după cel care a terminat tura: poate construi sau cumpăra cărți (fără comerț, fără cărți jucate);
+dacă nu-și permite nimic, faza e sărită automat.
 
 Poți testa singur deschizând mai multe tab-uri: fiecare tab este un jucător separat.
 

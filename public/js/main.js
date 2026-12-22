@@ -1,7 +1,7 @@
 // Logica interfeței: conexiune, lobby, HUD, modale, interacțiunea cu tabla.
 import { BoardScene, PLAYER_COLORS, COLOR_NAMES } from './scene.js';
 import { iconSVG } from './icons.js';
-import { GEO } from '/shared/board.js';
+import { GEO, geoFor } from '/shared/board.js';
 import {
   RES, RES_NAME, COST, DEV_NAME, emptyRes, total, hasRes,
   validSettlementSetup, validSettlements, validRoads, validCities,
@@ -68,12 +68,13 @@ function connect() {
       S = m;
       if (sess && S.lobby[S.you] && sess.name !== S.lobby[S.you].name) saveSess({ ...sess, name: S.lobby[S.you].name });
       render();
-    } else if (m.t === 'left') {
+    } else if (m.t === 'left' || m.t === 'kicked') {
       saveSess(null);
       localStorage.removeItem('hx_last');
       S = null;
       history.replaceState(null, '', location.pathname);
       showLobby();
+      if (m.t === 'kicked') toast('Gazda te-a scos din cameră.', 'err');
     } else if (m.t === 'error') {
       if (!S && (sess || rejoining)) {
         if (rejoining) localStorage.removeItem('hx_last');
@@ -95,11 +96,20 @@ window.hx = { get state() { return S; }, act, scene, ann: (e) => { annQueue.push
 connect();
 
 // ------------------------------------------------------------------ lobby
+let createSize = Number(localStorage.getItem('hx_size')) === 6 ? 6 : 4;
+const syncSizePick = () => document.querySelectorAll('#size-pick button').forEach((b) => b.classList.toggle('on', Number(b.dataset.size) === createSize));
+syncSizePick();
+document.querySelectorAll('#size-pick button').forEach((b) => {
+  b.onclick = () => { createSize = Number(b.dataset.size); localStorage.setItem('hx_size', createSize); syncSizePick(); };
+});
+document.querySelectorAll('#room-size button').forEach((b) => {
+  b.onclick = () => send({ t: 'size', size: Number(b.dataset.size) });
+});
 $('#btn-create').onclick = () => {
   const name = $('#in-name').value.trim();
   if (!name) return toast('Scrie-ți numele.', 'err');
   localStorage.setItem('hx_name', name);
-  send({ t: 'create', name });
+  send({ t: 'create', name, size: createSize });
 };
 $('#btn-join').onclick = () => {
   const name = $('#in-name').value.trim();
@@ -139,11 +149,13 @@ function showLobby() {
   }
   $('#room-code').textContent = S.code;
   $('#invite-link').value = `${location.origin}/?r=${S.code}`;
+  const iAmHost = S.you === S.host;
   $('#lobby-players').innerHTML = S.lobby.map((p, i) => `
     <li><span class="chip" style="background:${PLAYER_COLORS[p.color]}"></span>
     <span style="flex:1">${esc(p.name)}${i === S.you ? ' <small>(tu)</small>' : ''}</span>
     ${i === S.host ? '<span class="badge">gazdă</span>' : ''}
-    ${p.online ? '' : '<span class="off">deconectat</span>'}</li>`).join('');
+    ${p.online ? '' : '<span class="off">deconectat</span>'}
+    ${iAmHost && i !== S.you ? `<button class="kick" data-act="kick" data-p="${i}" title="Scoate jucătorul din cameră">Scoate</button>` : ''}</li>`).join('');
   const mine = S.lobby[S.you].color;
   $('#lobby-colors').innerHTML = Object.keys(PLAYER_COLORS).map((c) => {
     const taken = S.lobby.some((p, i) => i !== S.you && p.color === c);
@@ -153,10 +165,19 @@ function showLobby() {
   $('#lobby-colors').querySelectorAll('button').forEach((b) => { b.onclick = () => send({ t: 'color', color: b.dataset.color }); });
   const n = S.lobby.length;
   const host = S.you === S.host;
+  const max = S.max || 4, min = max === 6 ? 5 : 3;
+  document.querySelectorAll('#room-size button').forEach((b) => {
+    const sz = Number(b.dataset.size);
+    b.classList.toggle('on', sz === max);
+    // doar gazda schimbă; nu poți trece la 4 dacă sunteți deja mai mulți
+    b.disabled = !host || (sz === 4 && n > 4);
+    b.title = host ? '' : 'Doar gazda poate schimba tipul camerei';
+  });
+  $('#room-hint').textContent = `Trimite linkul prietenilor. Jocul pornește când sunteți ${min} sau ${max}.`;
   $('#btn-start').hidden = !host;
-  $('#btn-start').disabled = n < 3;
-  $('#lobby-wait').textContent = n < 3
-    ? `Așteptăm jucători… (${n}/3 minim)`
+  $('#btn-start').disabled = n < min;
+  $('#lobby-wait').textContent = n < min
+    ? `Așteptăm jucători… (${n}/${min} minim)`
     : host ? `${n} jucători pregătiți.` : 'Așteptăm ca gazda să pornească jocul…';
 }
 
@@ -166,8 +187,9 @@ let modal = null; // {type, ...}
 let lastRollSeq = null;
 let lastCurrent = null;
 let lastPhase = null;
-let chatSeen = 0;
-let tab = 'log';
+let lastChatAt = null; // momentul ultimului mesaj deja văzut
+let chatOpen = false;
+let chatTimer = null;
 let discardSel = emptyRes(), discardKey = null;
 let tradeSel = { give: emptyRes(), get: emptyRes() };
 let bankSel = { give: null, get: null };
@@ -177,6 +199,8 @@ const G = () => S && S.game;
 const me = () => S.you;
 const P = () => G().players[me()];
 const myTurn = () => G().current === me();
+// se poate construi: în tura proprie (după zaruri) sau în faza specială de construcție (extensia 5–6)
+const buildPhase = () => G().sub === 'main' || G().sub === 'special';
 const nm = (i) => {
   const p = G() ? G().players[i] : S.lobby[i];
   return `<b class="who" style="color:${PLAYER_COLORS[p.color]}">${esc(p.name)}</b>`;
@@ -190,6 +214,8 @@ function render() {
     lastEventId = null;
     lastRollSeq = null;
     lastPhase = null;
+    lastChatAt = null;
+    if (chatOpen) $('#chat-in').blur();
     modal = null;
     $('#modal-bg').hidden = true;
     showLobby();
@@ -214,7 +240,10 @@ function render() {
   lastRollSeq = g.rollSeq;
   processEvents(g.events || []);
   if (g.current !== lastCurrent || g.phase !== lastPhase) {
-    if (myTurn() && g.phase === 'play' && lastCurrent !== null) { toast('E rândul tău!', 'gold'); ding(); }
+    if (myTurn() && g.phase === 'play' && lastCurrent !== null) {
+      toast(g.sub === 'special' ? 'Faza specială de construcție — poți construi!' : 'E rândul tău!', 'gold');
+      ding();
+    }
     if (g.phase === 'over' && lastPhase !== 'over') ding(true);
     mode = null;
   }
@@ -223,7 +252,7 @@ function render() {
   document.title = (myTurn() && g.phase !== 'over' ? '● ' : '') + 'Hexterra';
 
   // modul de construcție rămâne valabil doar dacă se poate
-  if (mode && !(g.phase === 'play' && myTurn() && g.sub === 'main' && canBuild(mode))) mode = null;
+  if (mode && !(g.phase === 'play' && myTurn() && buildPhase() && canBuild(mode))) mode = null;
 
   renderPlayers();
   renderBanner();
@@ -253,11 +282,11 @@ function hints() {
     if (g.sub === 'setupRoad') return { edges: validRoads(g, me(), g.setupVertex) };
     return null;
   }
-  if (g.sub === 'robber') return { hexes: GEO.hexes.map((h) => h.id).filter((i) => i !== g.robber) };
+  if (g.sub === 'robber') return { hexes: geoFor(g.board).hexes.map((h) => h.id).filter((i) => i !== g.robber) };
   if (g.sub === 'roadBuilding') return { edges: validRoads(g, me()) };
-  if (g.sub === 'main' && mode === 'road') return { edges: validRoads(g, me()) };
-  if (g.sub === 'main' && mode === 'settlement') return { vertices: validSettlements(g, me()) };
-  if (g.sub === 'main' && mode === 'city') return { vertices: validCities(g, me()), city: true };
+  if (buildPhase() && mode === 'road') return { edges: validRoads(g, me()) };
+  if (buildPhase() && mode === 'settlement') return { vertices: validSettlements(g, me()) };
+  if (buildPhase() && mode === 'city') return { vertices: validCities(g, me()), city: true };
   return null;
 }
 
@@ -276,6 +305,8 @@ function onPick(kind, id) {
 
 function renderPlayers() {
   const g = G();
+  $('#players').classList.toggle('many', g.players.length > 4);
+  $('#chatbox').classList.toggle('many', g.players.length > 4);
   $('#players').innerHTML = g.players.map((p, i) => {
     const online = S.lobby[i] && S.lobby[i].online;
     return `<div class="pl panel ${g.current === i && g.phase !== 'over' ? 'cur' : ''}" style="--c:${PLAYER_COLORS[p.color]}">
@@ -336,6 +367,15 @@ function renderBanner() {
       case 'roadBuilding':
         t = mine ? `Plasează ${g.freeRoads} ${g.freeRoads === 1 ? 'drum gratuit' : 'drumuri gratuite'}` : `${cur} construiește drumuri gratuite`;
         break;
+      case 'special':
+        if (mine) {
+          t = mode ? { road: 'Alege unde construiești drumul', settlement: 'Alege unde construiești așezarea', city: 'Alege așezarea pe care o transformi în oraș' }[mode] : 'Faza specială de construcție';
+          sub = `După tura lui ${nm(g.turnOwner)} poți construi sau cumpăra cărți (fără comerț). Apasă „Gata” când termini.`;
+        } else {
+          t = `Faza specială: ${cur} construiește`;
+          sub = `Tura lui ${nm(g.turnOwner)} s-a încheiat.`;
+        }
+        break;
       case 'main':
         if (mine) {
           t = mode ? { road: 'Alege unde construiești drumul', settlement: 'Alege unde construiești așezarea', city: 'Alege așezarea pe care o transformi în oraș' }[mode] : 'Comerț și construcții';
@@ -379,15 +419,19 @@ function renderActions() {
   const g = G();
   const mine = myTurn() && g.phase === 'play';
   const main = mine && g.sub === 'main';
+  const special = mine && g.sub === 'special';
+  const canB = main || special;
   const B = (a, label, enabled, extra = '', cls = '') =>
     `<button data-act="${a}" ${extra} class="${cls}" ${enabled ? '' : 'disabled'}>${label}</button>`;
   let h = '';
   h += B('roll', '🎲 Aruncă zarurile', mine && g.sub === 'preroll', '', 'roll wide');
-  h += B('end', '✔ Termină tura', main, '', 'end wide');
-  h += B('mode', `Drum ${costHTML(COST.road)}`, main && canBuild('road'), 'data-m="road"', mode === 'road' ? 'on' : '');
-  h += B('mode', `Așezare ${costHTML(COST.settlement)}`, main && canBuild('settlement'), 'data-m="settlement"', mode === 'settlement' ? 'on' : '');
-  h += B('mode', `Oraș ${costHTML(COST.city)}`, main && canBuild('city'), 'data-m="city"', mode === 'city' ? 'on' : '');
-  h += B('buyDev', `Carte dezv. ${costHTML(COST.dev)}`, main && canBuild('dev'));
+  h += special
+    ? B('endSpecial', '✔ Gata', true, '', 'end wide')
+    : B('end', '✔ Termină tura', main, '', 'end wide');
+  h += B('mode', `Drum ${costHTML(COST.road)}`, canB && canBuild('road'), 'data-m="road"', mode === 'road' ? 'on' : '');
+  h += B('mode', `Așezare ${costHTML(COST.settlement)}`, canB && canBuild('settlement'), 'data-m="settlement"', mode === 'settlement' ? 'on' : '');
+  h += B('mode', `Oraș ${costHTML(COST.city)}`, canB && canBuild('city'), 'data-m="city"', mode === 'city' ? 'on' : '');
+  h += B('buyDev', `Carte dezv. ${costHTML(COST.dev)}`, canB && canBuild('dev'));
   if (myTurn() || g.phase !== 'play') {
     h += B('trade', '🤝 Comerț jucători', main && total(P().res) > 0);
     h += B('bank', '⚓ Comerț maritim', main);
@@ -405,30 +449,96 @@ function renderSide() {
   logEl.innerHTML = g.log.map((l) =>
     `<div class="${l.to ? 'priv' : ''}">${esc(l.text).replace(/@(\d)/g, (_, i) => nm(+i))}</div>`).join('');
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-
-  const c = $('#chat-msgs');
-  const cb = c.scrollHeight - c.scrollTop - c.clientHeight < 40;
-  c.innerHTML = S.chat.map((m) => `<div>${nm(m.p)}: ${esc(m.text)}</div>`).join('');
-  if (cb) c.scrollTop = c.scrollHeight;
-  if (tab === 'chat') chatSeen = S.chat.length;
-  $('#chat-dot').hidden = S.chat.length <= chatSeen;
+  renderChat();
 }
 
-document.querySelectorAll('.tabs [data-tab]').forEach((b) => {
-  b.onclick = () => {
-    tab = b.dataset.tab;
-    document.querySelectorAll('.tabs [data-tab]').forEach((x) => x.classList.toggle('on', x === b));
-    $('#log').hidden = tab !== 'log';
-    $('#chat').hidden = tab !== 'chat';
-    if (tab === 'chat') { chatSeen = S ? S.chat.length : 0; $('#chat-dot').hidden = true; $('#chat-in').focus(); }
-  };
+// ------------------------------------------------------------------ chat (stânga jos)
+// Ascuns în mod normal. Apare câteva secunde când scrie cineva; Enter sau butonul „Chat” îl deschide pentru scris.
+function renderChat() {
+  const players = G() ? G().players : S.lobby;
+  const msgs = S.chat.filter((m) => players[m.p]);
+  const c = $('#chat-msgs');
+  const atBottom = c.scrollHeight - c.scrollTop - c.clientHeight < 40;
+  c.innerHTML = msgs.map((m, k) =>
+    `<div class="${k < msgs.length - 5 ? 'old' : ''}">${nm(m.p)}: ${esc(m.text)}</div>`).join('');
+  if (atBottom || !chatOpen) c.scrollTop = c.scrollHeight;
+  const last = msgs.length ? msgs[msgs.length - 1].at : 0;
+  if (lastChatAt !== null && last > lastChatAt) showChat(true);
+  lastChatAt = last;
+}
+
+function showChat(autoHide) {
+  const box = $('#chatbox');
+  box.hidden = false;
+  box.classList.remove('fading');
+  $('#chat-msgs').scrollTop = $('#chat-msgs').scrollHeight;
+  if (autoHide && !chatOpen) scheduleChatHide(7000);
+}
+
+function scheduleChatHide(ms) {
+  clearTimeout(chatTimer);
+  chatTimer = setTimeout(() => {
+    const box = $('#chatbox');
+    if (chatOpen || box.matches(':hover')) return scheduleChatHide(2000);
+    box.classList.add('fading');
+    chatTimer = setTimeout(() => { if (!chatOpen) box.hidden = true; }, 400);
+  }, ms);
+}
+
+function openChat() {
+  if (!G()) return;
+  clearTimeout(chatTimer);
+  chatOpen = true;
+  $('#chatbox').classList.add('open');
+  $('#chat-form').hidden = false;
+  showChat(false);
+  $('#chat-in').focus();
+}
+
+function closeChat() {
+  if (!chatOpen) return;
+  chatOpen = false;
+  $('#chatbox').classList.remove('open');
+  $('#chat-form').hidden = true;
+  $('#chat-msgs').scrollTop = $('#chat-msgs').scrollHeight;
+  scheduleChatHide(2500);
+}
+
+$('#btn-chat').onclick = openChat;
+$('#chatbox').addEventListener('click', () => { if (!chatOpen) openChat(); });
+$('#chat-in').addEventListener('blur', closeChat);
+$('#chat-in').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.stopPropagation(); $('#chat-in').blur(); }
 });
 $('#chat-form').onsubmit = (e) => {
   e.preventDefault();
   const v = $('#chat-in').value.trim();
   if (v) send({ t: 'chat', text: v });
   $('#chat-in').value = '';
+  $('#chat-in').blur();
 };
+
+// ------------------------------------------------------------------ ecran complet
+function toggleFullscreen() {
+  const d = document, el = d.documentElement;
+  if (d.fullscreenElement || d.webkitFullscreenElement) {
+    (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+  } else {
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) return toast('Browserul nu permite ecran complet.', 'err');
+    Promise.resolve(req.call(el)).catch(() => toast('Browserul nu permite ecran complet.', 'err'));
+  }
+}
+function syncFullscreenButtons() {
+  const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  document.querySelectorAll('.btn-fs').forEach((b) => {
+    b.textContent = on ? '🗗' : '⛶';
+    b.title = on ? 'Ieși din ecran complet (F)' : 'Ecran complet (F)';
+  });
+}
+document.querySelectorAll('.btn-fs').forEach((b) => { b.onclick = toggleFullscreen; });
+document.addEventListener('fullscreenchange', syncFullscreenButtons);
+document.addEventListener('webkitfullscreenchange', syncFullscreenButtons);
 $('#btn-costs').onclick = () => { modal = { type: 'costs' }; renderModal(); };
 $('#btn-rules').onclick = () => { modal = { type: 'rules' }; renderModal(); };
 
@@ -440,11 +550,12 @@ function renderFloat() {
       const mineProp = g.proposals.find((x) => x.from === me());
       if (g.offer) {
         const declined = g.offer.declined.includes(me());
+        const auto = (g.offer.auto || []).includes(me());
         h += `<div class="offer panel"><h4>${nm(g.current)} propune un schimb</h4>
           <div class="trade-line">Dă: ${resMini(g.offer.give)}</div>
           <div class="trade-line">Cere: ${resMini(g.offer.get)}</div>
           ${mineProp ? `<p class="hint" style="text-align:left">Ai trimis: dai ${resMini(mineProp.give)} pentru ${resMini(mineProp.get)} — aștepți confirmarea.</p>` : ''}
-          ${declined ? '<p class="hint" style="text-align:left">Ai refuzat oferta.</p>' : ''}
+          ${declined ? `<p class="hint" style="text-align:left">${auto ? 'Nu ai cărțile cerute — oferta a fost refuzată automat.' : 'Ai refuzat oferta.'}</p>` : ''}
           <div class="btns">
             <button class="okb" data-act="accept-offer" ${hasRes(P().res, g.offer.get) && !mineProp ? '' : 'disabled'}>Accept</button>
             <button class="nob" data-act="decline-offer" ${declined ? 'disabled' : ''}>Refuz</button>
@@ -463,7 +574,8 @@ function renderFloat() {
         g.players.forEach((p, i) => {
           if (i === me()) return;
           const pr = g.proposals.find((x) => x.from === i);
-          const st = g.offer.declined.includes(i) ? 'a refuzat' : pr ? (pr.counter ? 'contraofertă' : 'acceptă') : 'se gândește…';
+          const st = g.offer.declined.includes(i)
+            ? ((g.offer.auto || []).includes(i) ? 'nu are cărțile — refuzat automat' : 'a refuzat') : pr ? (pr.counter ? 'contraofertă' : 'acceptă') : 'se gândește…';
           if (!pr) h += `<div class="resp">${nm(i)} <span class="st">${st}</span></div>`;
         });
       }
@@ -600,7 +712,9 @@ function renderModal() {
         <div><b>Oraș (2 PV)</b>${costHTML(COST.city)}</div>
         <div><b>Carte de dezvoltare</b>${costHTML(COST.dev)}</div></div>
         <p style="margin-top:12px">Piese per jucător: 15 drumuri, 5 așezări, 4 orașe.<br>
-        Pachet dezvoltare: 14 Cavaleri, 5 Puncte de victorie, 2 Construcție de drumuri, 2 Anul belșugului, 2 Monopol.<br>
+        ${g && g.big
+          ? 'Pachet dezvoltare (extensia 5–6): 20 Cavaleri, 5 Puncte de victorie, 3 Construcție de drumuri, 3 Anul belșugului, 3 Monopol. Banca: 24 din fiecare resursă.'
+          : 'Pachet dezvoltare: 14 Cavaleri, 5 Puncte de victorie, 2 Construcție de drumuri, 2 Anul belșugului, 2 Monopol.'}<br>
         Rămase în pachet: <b>${g ? g.devLeft : 25}</b>.</p><div class="mfoot">${close}</div>`;
       break;
     case 'rules':
@@ -613,6 +727,7 @@ function renderModal() {
         <li><b>Comerț:</b> doar jucătorul activ face schimburi, după aruncarea zarurilor. Nu se dau cărți gratuit. Banca: 4:1, porturi 3:1 sau 2:1.</li>
         <li><b>Construcții:</b> drumurile trebuie legate de rețeaua ta; așezările noi trebuie să fie pe drumul tău. Orașul înlocuiește o așezare.</li>
         <li><b>Cărți de dezvoltare:</b> maximum una jucată pe tură, oricând în tura ta (și înainte de zaruri), dar nu în tura în care ai cumpărat-o. Punctele de victorie rămân ascunse.</li>
+        <li><b>Extensia 5–6 jucători:</b> tablă de 30 de terenuri (2 deșerturi), 11 porturi, bancă de 24 din fiecare resursă și 34 de cărți de dezvoltare. După tura fiecărui jucător urmează <b>faza specială de construcție</b> pentru <b>al treilea jucător la rând după el</b>: acesta poate construi sau cumpăra cărți de dezvoltare, dar nu poate face comerț și nu poate juca cărți. Dacă nu-și permite nimic, faza e sărită automat.</li>
         <li><b>Cel mai lung drum</b> (minimum 5 segmente continue) și <b>Cea mai mare armată</b> (minimum 3 cavaleri) valorează câte 2 PV. Pentru a le lua, trebuie să-l depășești pe deținător. O așezare străină poate întrerupe un drum.</li>
         </ul></div><div class="mfoot">${close}</div>`;
       break;
@@ -629,6 +744,7 @@ document.addEventListener('click', (e) => {
   switch (d.act) {
     case 'roll': act({ type: 'roll' }); break;
     case 'end': act({ type: 'endTurn' }); break;
+    case 'endSpecial': act({ type: 'endSpecial' }); break;
     case 'endRB': act({ type: 'endRoadBuilding' }); break;
     case 'buyDev': act({ type: 'buyDev' }); break;
     case 'mode': mode = mode === d.m ? null : d.m; render(); break;
@@ -672,6 +788,11 @@ document.addEventListener('click', (e) => {
     case 'reject-prop': act({ type: 'rejectProposal', id: Number(d.id) }); break;
     case 'cancel-offer': act({ type: 'cancelOffer' }); break;
     case 'reset': send({ t: 'reset' }); break;
+    case 'kick': {
+      const p = S && S.lobby[Number(d.p)];
+      if (p && confirm(`Scoți pe ${p.name} din cameră?`)) send({ t: 'kick', p: Number(d.p) });
+      break;
+    }
     case 'close': modal = null; renderModal(); break;
   }
 });
@@ -679,6 +800,11 @@ $('#modal-bg').addEventListener('click', (e) => {
   if (e.target.id === 'modal-bg' && !forcedModal()) { modal = null; renderModal(); }
 });
 document.addEventListener('keydown', (e) => {
+  const typing = e.target.closest && e.target.closest('input, textarea');
+  if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.key === 'Enter' && G() && !$('#hud').hidden && $('#modal-bg').hidden) { e.preventDefault(); openChat(); return; }
+    if (e.key === 'f' || e.key === 'F') { toggleFullscreen(); return; }
+  }
   if (e.key === 'Escape') {
     if (modal && !forcedModal()) { modal = null; renderModal(); }
     else if (mode) { mode = null; render(); }

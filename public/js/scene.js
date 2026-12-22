@@ -5,12 +5,16 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { Water } from 'three/addons/objects/Water.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { GEO } from '/shared/board.js';
+import { GEO_BASE, geoFor } from '/shared/board.js';
 import { terrainTextures, numberTexture, harborTexture, waterNormals, woodTexture, fbm } from './textures.js';
 import { knightAnim, wagonAnim, plentyAnim, crownAnim } from './devanims.js';
 
-export const PLAYER_COLORS = { red: '#c62f22', blue: '#2a5fc4', white: '#efebe0', orange: '#e47b16' };
-export const COLOR_NAMES = { red: 'Roșu', blue: 'Albastru', white: 'Alb', orange: 'Portocaliu' };
+export const PLAYER_COLORS = {
+  red: '#c62f22', blue: '#2a5fc4', white: '#efebe0', orange: '#e47b16', green: '#2f9a3c', brown: '#7a4a24',
+};
+export const COLOR_NAMES = { red: 'Roșu', blue: 'Albastru', white: 'Alb', orange: 'Portocaliu', green: 'Verde', brown: 'Maro' };
+
+const BOAT_SPOTS = [[7.2, 2.8, 0.6], [-6.6, -3.4, 2.2], [1.5, -7.4, 4.1]];
 
 const TOP = 0.22;
 const TILE_R = 0.955;
@@ -58,6 +62,9 @@ export class BoardScene {
     this.clock = new THREE.Clock();
     this.boardKey = null;
     this.hintColor = '#ffffff';
+    this.geo = GEO_BASE;
+    this.sizeK = 1; // 1 = tabla de bază; > 1 pentru tabla extensiei 5–6
+    this.clampR = 4;
 
     const R = (this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }));
     R.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -84,7 +91,7 @@ export class BoardScene {
     C.addEventListener('change', () => {
       const t = C.target;
       const d = Math.hypot(t.x, t.z);
-      if (d > 4) { t.x *= 4 / d; t.z *= 4 / d; }
+      if (d > this.clampR) { t.x *= this.clampR / d; t.z *= this.clampR / d; }
       t.y = 0;
     });
 
@@ -140,7 +147,8 @@ export class BoardScene {
     S.add(water);
 
     // --- insula (plajă)
-    S.add(this.makeIsland());
+    this.island = this.makeIsland();
+    S.add(this.island);
 
     this.boardGroup = new THREE.Group();
     this.pieceGroup = new THREE.Group();
@@ -270,8 +278,7 @@ export class BoardScene {
     sailG.setAttribute('position', new THREE.Float32BufferAttribute([0, 0.05, 0, 0, 0.4, 0, 0.2, 0.06, 0], 3));
     sailG.computeVertexNormals();
     const sailM = new THREE.MeshStandardMaterial({ color: 0xf2ead6, roughness: 0.9, side: THREE.DoubleSide });
-    const spots = [[7.2, 2.8, 0.6], [-6.6, -3.4, 2.2], [1.5, -7.4, 4.1]];
-    for (const [x, z, a] of spots) {
+    for (const [x, z, a] of BOAT_SPOTS) {
       const b = new THREE.Group();
       const hull = new THREE.Mesh(hullG, hullM);
       const mast = new THREE.Mesh(mastG, hullM);
@@ -293,6 +300,8 @@ export class BoardScene {
     const key = JSON.stringify(board);
     if (key === this.boardKey) return;
     this.boardKey = key;
+    this.geo = geoFor(board);
+    this.applySize(this.geo.extent / GEO_BASE.extent);
     this.robberMode = 'normal';
     this.robberHex = undefined;
     this.boardGroup.clear();
@@ -320,7 +329,7 @@ export class BoardScene {
     const deco = { trees: [], round: [], sheep: [], bush: [], rows: [], hay: [], mounds: [], bricks: [], rocks: [], dunes: [], cactus: [] };
 
     board.hexes.forEach((hx, i) => {
-      const G = GEO.hexes[i];
+      const G = this.geo.hexes[i];
       if (!mats[hx.type]) {
         const t = terrainTextures(hx.type);
         mats[hx.type] = new THREE.MeshStandardMaterial({
@@ -348,7 +357,7 @@ export class BoardScene {
 
     // animație de intrare a camerei
     const from = this.camera.position.clone();
-    const to = new THREE.Vector3(0, 10.5, 9.2);
+    const to = new THREE.Vector3(0, 10.5, 9.2).multiplyScalar(this.sizeK);
     if (from.distanceTo(to) > 0.5 && !this.controls.autoRotate) {
       const t0 = this.clock.elapsedTime;
       this.anims.push((t) => {
@@ -357,6 +366,23 @@ export class BoardScene {
         return k < 1;
       });
     }
+  }
+
+  // Tabla extensiei e mai mare: mărim plaja, umbrele, limitele camerei și mutăm bărcile mai departe.
+  applySize(k) {
+    if (Math.abs(k - this.sizeK) < 1e-6) return;
+    const old = this.sizeK;
+    this.sizeK = k;
+    this.island.scale.set(k, 1, k);
+    this.boats.forEach((b, i) => b.position.set(BOAT_SPOTS[i][0] * k, b.position.y, BOAT_SPOTS[i][1] * k));
+    const sc = this.light.shadow.camera;
+    sc.left = sc.bottom = -7.5 * k;
+    sc.right = sc.top = 7.5 * k;
+    sc.updateProjectionMatrix();
+    this.clampR = 4 * k;
+    this.controls.maxDistance = 22 * k;
+    // păstrăm aceeași încadrare relativă
+    this.camera.position.multiplyScalar(k / old);
   }
 
   decorate(type, G, i, D) {
@@ -603,8 +629,8 @@ export class BoardScene {
   }
 
   addHarbor(h) {
-    const E = GEO.edges[h.edge];
-    const H = GEO.hexes[E.hexes[0]];
+    const E = this.geo.edges[h.edge];
+    const H = this.geo.hexes[E.hexes[0]];
     let ox = E.x - H.x, oz = E.z - H.z;
     const l = Math.hypot(ox, oz);
     ox /= l; oz /= l;
@@ -625,7 +651,7 @@ export class BoardScene {
     }
     // pontoane spre cele două intersecții
     for (const vid of E.v) {
-      const V = GEO.vertices[vid];
+      const V = this.geo.vertices[vid];
       const sx = V.x + ox * 0.12, sz = V.z + oz * 0.12;
       const ex = px - (px - V.x) * 0.0, ez = pz - (pz - V.z) * 0.0;
       const dx = ex - sx, dz = ez - sz;
@@ -700,7 +726,7 @@ export class BoardScene {
   }
 
   robberPos(h) {
-    const G = GEO.hexes[h];
+    const G = this.geo.hexes[h];
     return new THREE.Vector3(G.x + 0.43, TOP, G.z + 0.25);
   }
 
@@ -722,12 +748,12 @@ export class BoardScene {
       if (this.pieceMeshes.has(k)) continue;
       let mesh;
       if (w.kind === 'road') {
-        const E = GEO.edges[w.e];
+        const E = this.geo.edges[w.e];
         mesh = new THREE.Mesh(G.road, this.pieceMat(w.color));
         mesh.position.set(E.x, TOP + 0.0425, E.z);
         mesh.rotation.y = -E.angle;
       } else {
-        const V = GEO.vertices[w.v];
+        const V = this.geo.vertices[w.v];
         mesh = new THREE.Mesh(G[w.kind], this.pieceMat(w.color));
         mesh.position.set(V.x, TOP, V.z);
         mesh.rotation.y = (Math.atan2(V.z, V.x) * -1) + Math.PI / 2;
@@ -839,16 +865,16 @@ export class BoardScene {
     const eg = new RoundedBoxGeometry(0.5, 0.05, 0.09, 2, 0.02);
     const hg = new THREE.CircleGeometry(0.93, 6, Math.PI / 6).rotateX(-Math.PI / 2);
     for (const v of h.vertices || []) {
-      const V = GEO.vertices[v];
+      const V = this.geo.vertices[v];
       const isCity = h.city;
       mk(vg, 'v', v, V.x, TOP + (isCity ? 0.36 : 0.09), V.z);
     }
     for (const e of h.edges || []) {
-      const E = GEO.edges[e];
+      const E = this.geo.edges[e];
       mk(eg, 'e', e, E.x, TOP + 0.04, E.z, -E.angle);
     }
     for (const x of h.hexes || []) {
-      const G = GEO.hexes[x];
+      const G = this.geo.hexes[x];
       mk(hg, 'h', x, G.x, TOP + 0.075, G.z);
     }
   }

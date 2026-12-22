@@ -17,14 +17,20 @@
   <!-- ===================== LOBBY ===================== -->
   <div id="lobby" class="screen" hidden>
     <div class="lobby-card">
+      <button class="btn-fs lobby-fs" title="Ecran complet (F)">⛶</button>
       <h1>Hexterra</h1>
-      <p class="tag">Colonizează insula. Comerț, construcții, strategie — 3 sau 4 jucători.</p>
+      <p class="tag">Colonizează insula. Comerț, construcții, strategie — 3 până la 6 jucători.</p>
 
       <div id="lobby-start">
         <button id="btn-rejoin" class="primary big" hidden></button>
         <label>Numele tău
           <input id="in-name" maxlength="18" placeholder="ex. Andrei" autocomplete="nickname">
         </label>
+        <div class="colors-label">Tipul camerei:</div>
+        <div id="size-pick" class="seg">
+          <button data-size="4" class="on">Joc de bază<small>3–4 jucători</small></button>
+          <button data-size="6">Extensie 5–6<small>5–6 jucători, tablă mare</small></button>
+        </div>
         <button id="btn-create" class="primary big">Creează o cameră nouă</button>
         <div class="or"><span>sau intră la prieteni</span></div>
         <div class="row">
@@ -39,7 +45,11 @@
           <input id="invite-link" readonly>
           <button id="btn-copy">Copiază link</button>
         </div>
-        <p class="hint">Trimite linkul prietenilor. Jocul pornește când sunteți 3 sau 4.</p>
+        <div id="room-size" class="seg">
+          <button data-size="4">Joc de bază<small>3–4 jucători</small></button>
+          <button data-size="6">Extensie 5–6<small>5–6 jucători, tablă mare</small></button>
+        </div>
+        <p class="hint" id="room-hint"></p>
         <ul id="lobby-players"></ul>
         <div class="colors-label">Culoarea ta:</div>
         <div id="lobby-colors"></div>
@@ -59,16 +69,19 @@
 
     <div id="side" class="panel">
       <div class="tabs">
-        <button data-tab="log" class="on">Jurnal</button>
-        <button data-tab="chat">Chat <span id="chat-dot" hidden>●</span></button>
+        <span class="tab-label">Jurnal</span>
+        <button id="btn-chat" title="Scrie în chat (Enter)">Chat</button>
         <button id="btn-costs" title="Costuri de construcție">Costuri</button>
         <button id="btn-rules" title="Reguli">Reguli</button>
+        <button class="btn-fs" title="Ecran complet (F)">⛶</button>
       </div>
       <div id="log" class="pane"></div>
-      <div id="chat" class="pane" hidden>
-        <div id="chat-msgs"></div>
-        <form id="chat-form"><input id="chat-in" maxlength="300" placeholder="Scrie un mesaj…" autocomplete="off"></form>
-      </div>
+    </div>
+
+    <!-- chat: apare în stânga jos doar când scrie cineva (sau apeși Enter) -->
+    <div id="chatbox" class="panel" hidden>
+      <div id="chat-msgs"></div>
+      <form id="chat-form" hidden><input id="chat-in" maxlength="300" placeholder="Scrie un mesaj… (Esc închide)" autocomplete="off"></form>
     </div>
 
     <div id="float"></div>

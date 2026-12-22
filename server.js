@@ -10,7 +10,9 @@ import { createGame, act, viewFor } from './server/game.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
-const COLORS = ['red', 'blue', 'white', 'orange'];
+const COLORS = ['red', 'blue', 'white', 'orange', 'green', 'brown'];
+// mărimea camerei: 4 = jocul de bază (3–4 jucători), 6 = extensia (5–6 jucători)
+const MIN_PLAYERS = { 4: 3, 6: 5 };
 
 const MOUNTS = [
   ['/vendor/three/', path.join(ROOT, 'node_modules', 'three')],
@@ -73,6 +75,7 @@ function broadcast(room) {
       code: room.code,
       you: i,
       host: room.host,
+      max: room.max,
       lobby: room.players.map((x) => ({ name: x.name, color: x.color, online: !!x.ws })),
       chat: room.chat.slice(-60),
       game: room.game ? viewFor(room.game, i) : null,
@@ -97,6 +100,12 @@ function addPlayer(room, name, ws) {
   return pl;
 }
 
+// după ce locul k se eliberează, mesajele din chat trebuie să arate tot spre jucătorii corecți
+function reseatChat(room, k) {
+  room.chat = room.chat.filter((c) => c.p !== k);
+  for (const c of room.chat) if (c.p > k) c.p--;
+}
+
 const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
 wss.on('connection', (ws) => {
@@ -112,10 +121,13 @@ wss.on('connection', (ws) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
+    // jucător scos din cameră de gazdă: conexiunea nu mai aparține camerei
+    if (room && me && !room.players.includes(me)) { room = null; me = null; }
 
     if (m.t === 'create') {
       if (room) return;
-      room = { code: newCode(), players: [], host: 0, game: null, chat: [], touched: Date.now() };
+      const max = Number(m.size) === 6 ? 6 : 4;
+      room = { code: newCode(), players: [], host: 0, max, game: null, chat: [], touched: Date.now() };
       rooms.set(room.code, room);
       me = addPlayer(room, m.name, ws);
       send(ws, { t: 'joined', code: room.code, token: me.token });
@@ -135,7 +147,7 @@ wss.on('connection', (ws) => {
         me = back;
       } else {
         if (r.game) return err('Jocul a început deja în această cameră.');
-        if (r.players.length >= 4) return err('Camera este plină (maximum 4 jucători).');
+        if (r.players.length >= r.max) return err(`Camera este plină (maximum ${r.max} jucători).`);
         room = r;
         me = addPlayer(r, m.name, ws);
       }
@@ -163,6 +175,7 @@ wss.on('connection', (ws) => {
       case 'leave': {
         if (room.game) return;
         room.players.splice(i, 1);
+        reseatChat(room, i);
         if (!room.players.length) { rooms.delete(room.code); room = null; me = null; return; }
         if (room.host >= room.players.length || room.host === i) room.host = 0;
         else if (room.host > i) room.host--;
@@ -173,10 +186,34 @@ wss.on('connection', (ws) => {
         broadcast(r);
         return;
       }
+      case 'size': {
+        if (room.game) return;
+        if (i !== room.host) return err('Doar gazda poate schimba mărimea camerei.');
+        const max = Number(m.size) === 6 ? 6 : 4;
+        if (room.players.length > max) return err(`Sunteți ${room.players.length} în cameră — prea mulți pentru jocul de bază.`);
+        room.max = max;
+        break;
+      }
+      case 'kick': {
+        if (room.game) return err('Nu poți scoate jucători după ce a început jocul.');
+        if (i !== room.host) return err('Doar gazda poate scoate jucători.');
+        const k = Number(m.p);
+        if (!Number.isInteger(k) || k === i || !room.players[k]) return;
+        const [out] = room.players.splice(k, 1);
+        if (room.host > k) room.host--;
+        reseatChat(room, k);
+        const ows = out.ws;
+        out.ws = null;
+        send(ows, { t: 'kicked' });
+        break;
+      }
       case 'start': {
         if (room.game) return;
         if (i !== room.host) return err('Doar gazda poate porni jocul.');
-        if (room.players.length < 3 || room.players.length > 4) return err('Jocul se joacă în 3 sau 4 jucători.');
+        const min = MIN_PLAYERS[room.max];
+        if (room.players.length < min || room.players.length > room.max) {
+          return err(`Jocul se joacă în ${min} sau ${room.max} jucători.`);
+        }
         room.game = createGame(room.players.map((p) => ({ name: p.name, color: p.color })));
         break;
       }

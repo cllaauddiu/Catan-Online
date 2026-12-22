@@ -260,6 +260,8 @@ function render() {
   renderActions();
   renderSide();
   renderFloat();
+  if (g.sub !== 'stealCard') stealHoverSent = null;
+  checkStealReveal(g);
   renderModal();
   const h = hints();
   scene.setHints(h, PLAYER_COLORS[P().color]);
@@ -363,6 +365,10 @@ function renderBanner() {
         break;
       case 'steal':
         t = mine ? 'Alege de la cine furi o carte' : `${cur} alege de la cine fură`;
+        break;
+      case 'stealCard':
+        t = mine ? `Alege o carte de la ${nm(g.stealVictim)}`
+          : g.stealVictim === me() ? `${cur} îți fură o carte!` : `${cur} fură o carte de la ${nm(g.stealVictim)}`;
         break;
       case 'roadBuilding':
         t = mine ? `Plasează ${g.freeRoads} ${g.freeRoads === 1 ? 'drum gratuit' : 'drumuri gratuite'}` : `${cur} construiește drumuri gratuite`;
@@ -608,13 +614,36 @@ function forcedModal() {
   if (g.phase === 'over') return { type: 'over' };
   if (g.sub === 'discard' && g.discards[me()]) return { type: 'discard' };
   if (g.sub === 'steal' && myTurn()) return { type: 'steal' };
+  if (g.sub === 'stealCard' && myTurn()) return { type: 'stealCard' };
+  if (g.sub === 'stealCard' && g.stealVictim === me()) return { type: 'stolen' };
   return null;
+}
+
+// --- furt: cărți cu spatele (hoț) / cu fața (victimă) și dezvăluirea cărții luate
+let stealHoverSent = null;
+let lastStealId;
+let stealReveal = null, stealRevealTimer = null;
+const cardFace = (k, extra = '') =>
+  `<div class="card sc ${k} ${extra}"><div class="ico">${iconSVG(k, 30)}</div><div class="lbl">${RES_NAME[k]}</div></div>`;
+const cardBack = (extra = '', attrs = '') =>
+  `<div class="card sc back ${extra}" ${attrs}><div class="ico">⬢</div></div>`;
+
+function checkStealReveal(g) {
+  const ls = g.lastSteal;
+  const id = ls ? ls.id : 0;
+  if (lastStealId === undefined) { lastStealId = id; return; } // nu repeta la conectare
+  if (id === lastStealId) return;
+  lastStealId = id;
+  if (!ls || (ls.thief !== me() && ls.victim !== me())) return;
+  stealReveal = ls;
+  clearTimeout(stealRevealTimer);
+  stealRevealTimer = setTimeout(() => { stealReveal = null; renderModal(); }, 3200);
 }
 
 function renderModal() {
   const g = G();
   const f = forcedModal();
-  const m = f || modal;
+  const m = f || (stealReveal ? { type: 'stealReveal' } : null) || modal;
   const bg = $('#modal-bg');
   if (!m) { bg.hidden = true; return; }
   // modalele de comerț se închid dacă nu mai sunt valabile
@@ -647,6 +676,33 @@ function renderModal() {
           <span class="chip" style="background:${PLAYER_COLORS[g.players[i].color]}"></span>${esc(g.players[i].name)}
           <span style="margin-left:auto;color:var(--muted)">${g.players[i].resCount} cărți</span></button>`).join('')}</div>`;
       break;
+    case 'stealCard': {
+      const v = g.stealVictim;
+      h =`<h2>Fură o carte de la ${nm(v)}</h2>
+        <p>Cărțile sunt amestecate și întoarse cu spatele. Alege una — ${esc(g.players[v].name)} vede ce alegi.</p>
+        <div class="steal-row thief">${Array.from({ length: g.stealCount }, (_, i) =>
+          cardBack(stealHoverSent === i ? 'hov' : '', `data-act="steal-pick" data-i="${i}"`)).join('')}</div>`;
+      break;
+    }
+    case 'stolen': {
+      const cards = g.stealCards || [];
+      h = `<h2>${nm(g.current)} îți fură o carte!</h2>
+        <p>Acestea sunt cărțile tale, în ordinea în care le vede (cu spatele) ${esc(g.players[g.current].name)}.
+        Cartea peste care ține mouse-ul e ridicată.</p>
+        <div class="steal-row">${cards.map((k, i) => cardFace(k, g.stealHover === i ? 'hov' : '')).join('')}</div>`;
+      break;
+    }
+    case 'stealReveal': {
+      const ls = stealReveal;
+      const thief = ls.thief === me();
+      h = thief
+        ? `<h2>Ai furat: ${RES_NAME[ls.res]}</h2><p>De la ${nm(ls.victim)}.</p>
+          <div class="steal-row">${Array.from({ length: ls.n }, (_, i) => (i === ls.idx ? cardFace(ls.res, 'flip') : cardBack('dim'))).join('')}</div>`
+        : `<h2>${nm(ls.thief)} ți-a furat: ${RES_NAME[ls.res]}</h2><p>Cartea marcată a plecat din mâna ta.</p>
+          <div class="steal-row">${(ls.cards || []).map((k, i) => cardFace(k, i === ls.idx ? 'taken' : 'dim')).join('')}</div>`;
+      h += `<div class="mfoot"><button data-act="close-reveal">OK</button></div>`;
+      break;
+    }
     case 'over': {
       const rows = g.players.map((x, i) => ({ x, i })).sort((a, b) => b.x.vp - a.x.vp);
       h = `<h2>🏆 ${esc(g.players[g.winner].name)} a câștigat!</h2>
@@ -781,6 +837,8 @@ document.addEventListener('click', (e) => {
     }
     case 'submit-mono': act({ type: 'playDev', card: 'monopoly', r: d.r }); modal = null; renderModal(); break;
     case 'steal': act({ type: 'steal', victim: Number(d.p) }); break;
+    case 'steal-pick': act({ type: 'stealPick', i: Number(d.i) }); break;
+    case 'close-reveal': stealReveal = null; clearTimeout(stealRevealTimer); renderModal(); break;
     case 'accept-offer': act({ type: 'respond', accept: true }); break;
     case 'decline-offer': act({ type: 'respond', accept: false }); break;
     case 'withdraw': act({ type: 'withdraw' }); break;
@@ -797,7 +855,24 @@ document.addEventListener('click', (e) => {
   }
 });
 $('#modal-bg').addEventListener('click', (e) => {
-  if (e.target.id === 'modal-bg' && !forcedModal()) { modal = null; renderModal(); }
+  if (e.target.id !== 'modal-bg' || forcedModal()) return;
+  if (stealReveal) { stealReveal = null; clearTimeout(stealRevealTimer); } else modal = null;
+  renderModal();
+});
+// hoțul „ține” mouse-ul peste o carte → victima vede în timp real care carte e vizată
+const sendStealHover = (i) => {
+  if (i === stealHoverSent) return;
+  stealHoverSent = i;
+  document.querySelectorAll('.steal-row.thief .card').forEach((c) => c.classList.toggle('hov', Number(c.dataset.i) === i));
+  act({ type: 'stealHover', i });
+};
+$('#modal').addEventListener('mouseover', (e) => {
+  const c = e.target.closest('.steal-row.thief [data-act="steal-pick"]');
+  if (c) sendStealHover(Number(c.dataset.i));
+});
+$('#modal').addEventListener('mouseout', (e) => {
+  const row = e.target.closest('.steal-row.thief');
+  if (row && !row.contains(e.relatedTarget)) sendStealHover(null);
 });
 document.addEventListener('keydown', (e) => {
   const typing = e.target.closest && e.target.closest('input, textarea');

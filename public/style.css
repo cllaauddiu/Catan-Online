@@ -229,6 +229,23 @@ input:focus { border-color: var(--gold); }
 .rules { color: var(--text); font-size: 13.5px; }
 .rules li { margin-bottom: 5px; }
 
+/* ---------------- furt: cărți cu spatele / cu fața ---------------- */
+.steal-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 18px 4px 8px; perspective: 600px; }
+.card.sc { width: 54px; height: 78px; transition: transform .18s, box-shadow .18s, filter .2s; }
+.card.sc .ico { width: 38px; height: 38px; }
+.card.sc:hover { transform: none; }
+.card.back { --bg: repeating-linear-gradient(45deg, #5a2a1c 0 6px, #46200f 6px 12px); border-color: var(--gold); }
+.card.back .ico { background: rgba(0,0,0,.25); color: var(--gold); font-size: 26px; line-height: 1; border: 2px solid var(--gold); }
+.steal-row.thief .card { cursor: pointer; }
+.card.sc.hov { transform: translateY(-14px) scale(1.06); box-shadow: 0 0 0 2px var(--gold), 0 12px 22px rgba(0,0,0,.55), 0 0 22px rgba(233,196,106,.5); }
+.card.sc.dim { filter: brightness(.45) grayscale(.4); }
+.card.sc.flip { animation: cardFlip .7s cubic-bezier(.2,.8,.3,1) both; box-shadow: 0 0 0 2px var(--gold), 0 0 26px rgba(233,196,106,.6); }
+.card.sc.taken { animation: cardTaken 1.2s ease-out both; box-shadow: 0 0 0 3px #e0533f, 0 0 26px rgba(224,83,63,.7); }
+.card.sc.taken::after { content: 'FURATĂ'; position: absolute; top: -9px; left: 50%; transform: translateX(-50%); background: #c0392b;
+  color: #fff; font-size: 9px; font-weight: 800; padding: 1px 6px; border-radius: 5px; letter-spacing: .5px; }
+@keyframes cardFlip { from { transform: rotateY(180deg) scale(.9); } 60% { transform: rotateY(-10deg) translateY(-14px) scale(1.12); } to { transform: translateY(-10px) scale(1.08); } }
+@keyframes cardTaken { from { transform: none; } 40% { transform: translateY(-22px) rotate(-6deg) scale(1.1); } to { transform: translateY(-12px) rotate(-4deg); opacity: .75; } }
+
 /* ---------------- anunțuri pe ecran (schimburi, cărți jucate) ---------------- */
 #announce { position: fixed; top: 92px; left: 50%; transform: translateX(-50%); z-index: 15; pointer-events: none; }
 .ann { min-width: 340px; max-width: 520px; padding: 16px 24px 18px; text-align: center; border-radius: 16px;

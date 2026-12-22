@@ -124,6 +124,10 @@ export function createGame(seats) {
     discards: {},
     robberReturn: null,
     stealFrom: [],
+    stealVictim: null,
+    stealCards: null,
+    lastSteal: null,
+    stealSeq: 0,
     freeRoads: 0,
     roadsReturn: null,
     offer: null,
@@ -250,19 +254,32 @@ function produce(g, s) {
   g.lastGain = gain;
 }
 
-function doSteal(g, victim) {
-  const p = g.current;
+// Furtul are doi pași: victima își „întinde” cărțile amestecate, cu fața în jos pentru hoț
+// (hoțul vede doar câte sunt) și cu fața în sus pentru victimă; hoțul alege una dintre ele.
+function startSteal(g, victim) {
   const V = g.players[victim];
   const cards = [];
   for (const k of RES) for (let i = 0; i < V.res[k]; i++) cards.push(k);
-  if (cards.length) {
-    const r = cards[rnd(cards.length)];
-    V.res[r]--;
-    g.players[p].res[r]++;
-    log(g, `@${p} a furat o carte de la @${victim}.`);
-    log(g, `(Carte furată: ${RES_NAME[r]})`, [p, victim]);
-  }
   g.stealFrom = [];
+  if (!cards.length) { g.sub = g.robberReturn; return; }
+  g.stealVictim = victim;
+  g.stealCards = shuffle(cards);
+  g.stealHover = null;
+  g.sub = 'stealCard';
+}
+
+function pickSteal(g, idx) {
+  const p = g.current, victim = g.stealVictim;
+  const cards = g.stealCards;
+  const r = cards[idx];
+  g.players[victim].res[r]--;
+  g.players[p].res[r]++;
+  log(g, `@${p} a furat o carte de la @${victim}.`);
+  log(g, `(Carte furată: ${RES_NAME[r]})`, [p, victim]);
+  // pentru animația de dezvăluire: tipul cărții îl văd doar hoțul și victima
+  g.lastSteal = { id: ++g.stealSeq, thief: p, victim, idx, n: cards.length, res: r, cards };
+  g.stealVictim = null;
+  g.stealCards = null;
   g.sub = g.robberReturn;
 }
 
@@ -505,7 +522,7 @@ function act0(g, p, a) {
       const cands = [...new Set(GEO.hexes[h].vertices.map((v) => g.buildings[v]).filter(Boolean).map((b) => b.p))]
         .filter((x) => x !== p && total(g.players[x].res) > 0);
       if (!cands.length) g.sub = g.robberReturn;
-      else if (cands.length === 1) doSteal(g, cands[0]);
+      else if (cands.length === 1) startSteal(g, cands[0]);
       else { g.stealFrom = cands; g.sub = 'steal'; }
       return null;
     }
@@ -513,7 +530,21 @@ function act0(g, p, a) {
       if (g.sub !== 'steal') return 'Nu furi acum.';
       const v = Number(a.victim);
       if (!g.stealFrom.includes(v)) return 'Nu poți fura de la acest jucător.';
-      doSteal(g, v);
+      startSteal(g, v);
+      return null;
+    }
+    case 'stealHover': {
+      // victima vede în timp real peste ce carte ține hoțul mouse-ul
+      if (g.sub !== 'stealCard') return null;
+      const i = Number(a.i);
+      g.stealHover = Number.isInteger(i) && i >= 0 && i < g.stealCards.length ? i : null;
+      return null;
+    }
+    case 'stealPick': {
+      if (g.sub !== 'stealCard') return 'Nu furi acum.';
+      const i = Number(a.i);
+      if (!Number.isInteger(i) || i < 0 || i >= g.stealCards.length) return 'Carte invalidă.';
+      pickSteal(g, i);
       return null;
     }
     case 'buyDev': {
@@ -718,6 +749,16 @@ export function viewFor(g, me) {
     devPlayed: g.devPlayed,
     discards: g.discards,
     stealFrom: g.stealFrom,
+    stealVictim: g.stealVictim,
+    stealCount: g.stealCards ? g.stealCards.length : 0,
+    stealHover: g.stealCards ? g.stealHover : null,
+    // cărțile întinse: cu fața în sus doar pentru victimă
+    stealCards: g.stealCards && me === g.stealVictim ? g.stealCards : null,
+    lastSteal: g.lastSteal && (() => {
+      const { cards, res, ...pub } = g.lastSteal;
+      const inv = me === g.lastSteal.thief || me === g.lastSteal.victim;
+      return inv ? { ...pub, res, cards: me === g.lastSteal.victim ? cards : null } : pub;
+    })(),
     freeRoads: g.freeRoads,
     offer: g.offer,
     proposals: g.proposals,

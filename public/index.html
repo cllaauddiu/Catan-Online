@@ -18,6 +18,7 @@
   <div id="lobby" class="screen" hidden>
     <div class="lobby-card">
       <button class="btn-fs lobby-fs" title="Ecran complet (F)">⛶</button>
+      <button class="btn-snd lobby-snd" title="Sunete">🔊</button>
       <h1>Hexterra</h1>
       <p class="tag">Colonizează insula. Comerț, construcții, strategie — 3 până la 6 jucători.</p>
 
@@ -50,6 +51,13 @@
           <button data-size="6">Extensie 5–6<small>5–6 jucători, tablă mare</small></button>
         </div>
         <p class="hint" id="room-hint"></p>
+        <div class="colors-label">Apa și cerul (alege gazda):</div>
+        <div id="room-sea" class="seg sea">
+          <button data-sea="classic"><i class="sw classic"></i>Clasic</button>
+          <button data-sea="tropical"><i class="sw tropical"></i>Lagună</button>
+          <button data-sea="storm"><i class="sw storm"></i>Furtună</button>
+          <button data-sea="sunset"><i class="sw sunset"></i>Apus</button>
+        </div>
         <ul id="lobby-players"></ul>
         <div class="colors-label">Culoarea ta:</div>
         <div id="lobby-colors"></div>
@@ -73,6 +81,7 @@
         <button id="btn-chat" title="Scrie în chat (Enter)">Chat</button>
         <button id="btn-costs" title="Costuri de construcție">Costuri</button>
         <button id="btn-rules" title="Reguli">Reguli</button>
+        <button class="btn-snd" title="Sunete (M)">🔊</button>
         <button class="btn-fs" title="Ecran complet (F)">⛶</button>
       </div>
       <div id="log" class="pane"></div>

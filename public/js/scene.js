@@ -16,6 +16,33 @@ export const COLOR_NAMES = { red: 'Roșu', blue: 'Albastru', white: 'Alb', orang
 
 const BOAT_SPOTS = [[7.2, 2.8, 0.6], [-6.6, -3.4, 2.2], [1.5, -7.4, 4.1]];
 
+// Teme pentru apă și cer. „classic” păstrează exact aspectul inițial.
+const THEMES = {
+  classic: {
+    elev: 36, azim: 145, turbidity: 5, rayleigh: 1.4, mie: 0.004, mieG: 0.86, clouds: 0.32, cloudDensity: 0.45,
+    water: 0x1d7a8c, sunColor: 0xfff4e0, distortion: 1.2, speed: 0.35,
+    light: 0xfff0d8, lightI: 2.6, hemiSky: 0xcfe4ff, hemiGround: 0x6b5a3e, hemiI: 0.3, exposure: 0.5, env: 0.55,
+  },
+  // lagună tropicală: soare sus, cer limpede, apă turcoaz deschis și liniștită
+  tropical: {
+    elev: 58, azim: 130, turbidity: 2, rayleigh: 0.7, mie: 0.003, mieG: 0.85, clouds: 0.15, cloudDensity: 0.35,
+    water: 0x10b5ae, sunColor: 0xffffff, distortion: 0.7, speed: 0.25,
+    light: 0xfffaf0, lightI: 2.9, hemiSky: 0xd8f4ff, hemiGround: 0x7a6a48, hemiI: 0.35, exposure: 0.56, env: 0.6,
+  },
+  // furtună: cer înnorat, apă bleumarin întunecată și agitată
+  storm: {
+    elev: 32, azim: 160, turbidity: 14, rayleigh: 3.2, mie: 0.025, mieG: 0.7, clouds: 0.9, cloudDensity: 0.85,
+    water: 0x0a2236, sunColor: 0x8a9bb0, distortion: 3.6, speed: 0.85,
+    light: 0xd0dae6, lightI: 1.7, hemiSky: 0x9aaabb, hemiGround: 0x4a4a48, hemiI: 0.5, exposure: 0.48, env: 0.45,
+  },
+  // apus: soare jos, lumină caldă, apă violet-albastră cu reflexii aurii
+  sunset: {
+    elev: 9, azim: 205, turbidity: 8, rayleigh: 2.8, mie: 0.008, mieG: 0.93, clouds: 0.35, cloudDensity: 0.5,
+    water: 0x2a3560, sunColor: 0xffa860, distortion: 1.5, speed: 0.3,
+    light: 0xffb47a, lightI: 2.5, hemiSky: 0xffc8a0, hemiGround: 0x4a3a5e, hemiI: 0.45, exposure: 0.6, env: 0.6,
+  },
+};
+
 const TOP = 0.22;
 const TILE_R = 0.955;
 const APOTHEM = Math.sqrt(3) / 2;
@@ -112,11 +139,14 @@ export class BoardScene {
     };
     this.sky = makeSky();
     S.add(this.sky);
-    const pm = new THREE.PMREMGenerator(R);
-    const envScene = new THREE.Scene();
-    envScene.add(makeSky());
+    const pm = (this.pmrem = new THREE.PMREMGenerator(R));
+    const envScene = (this.envScene = new THREE.Scene());
+    this.envSky = makeSky();
+    envScene.add(this.envSky);
     S.environment = pm.fromScene(envScene, 0.02).texture;
     S.environmentIntensity = 0.55;
+    this.theme = 'classic';
+    this.waterSpeed = 0.35;
 
     const light = (this.light = new THREE.DirectionalLight(0xfff0d8, 2.6));
     light.position.copy(sun).multiplyScalar(20);
@@ -128,7 +158,7 @@ export class BoardScene {
     light.shadow.normalBias = 0.015;
     light.shadow.radius = 3;
     S.add(light);
-    S.add(new THREE.HemisphereLight(0xcfe4ff, 0x6b5a3e, 0.3));
+    S.add((this.hemi = new THREE.HemisphereLight(0xcfe4ff, 0x6b5a3e, 0.3)));
 
     // --- apă
     const water = (this.water = new Water(new THREE.PlaneGeometry(1200, 1200), {
@@ -210,7 +240,7 @@ export class BoardScene {
   frame() {
     const dt = Math.min(this.clock.getDelta(), 0.1);
     const t = this.clock.elapsedTime;
-    this.water.material.uniforms.time.value += dt * 0.35;
+    this.water.material.uniforms.time.value += dt * this.waterSpeed;
     if (this.sky.material.uniforms.time) this.sky.material.uniforms.time.value = t;
     this.controls.update();
     // animațiile pornite din interiorul altor animații (praf, drumuri-fantomă, căderea hoțului)
@@ -230,6 +260,41 @@ export class BoardScene {
       b.rotation.z = Math.sin(t * 1.1 + b.userData.ph) * 0.05;
     }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  // ------------------------------------------------------------ tema apei / cerului (aleasă de gazdă)
+  setTheme(name) {
+    const T = THEMES[name];
+    if (!T || name === this.theme) return;
+    this.theme = name;
+    const sun = this.sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - T.elev), THREE.MathUtils.degToRad(T.azim));
+    for (const sky of [this.sky, this.envSky]) {
+      const u = sky.material.uniforms;
+      u.turbidity.value = T.turbidity;
+      u.rayleigh.value = T.rayleigh;
+      u.mieCoefficient.value = T.mie;
+      u.mieDirectionalG.value = T.mieG;
+      u.sunPosition.value.copy(sun);
+      if (u.cloudCoverage) u.cloudCoverage.value = T.clouds;
+      if (u.cloudDensity) u.cloudDensity.value = T.cloudDensity;
+    }
+    const old = this.scene.environment;
+    this.scene.environment = this.pmrem.fromScene(this.envScene, 0.02).texture;
+    if (old) old.dispose();
+    this.scene.environmentIntensity = T.env;
+    const wu = this.water.material.uniforms;
+    wu.waterColor.value.set(T.water);
+    wu.sunColor.value.set(T.sunColor);
+    wu.sunDirection.value.copy(sun);
+    wu.distortionScale.value = T.distortion;
+    this.waterSpeed = T.speed;
+    this.light.color.set(T.light);
+    this.light.intensity = T.lightI;
+    this.light.position.copy(sun).multiplyScalar(20);
+    this.hemi.color.set(T.hemiSky);
+    this.hemi.groundColor.set(T.hemiGround);
+    this.hemi.intensity = T.hemiI;
+    this.renderer.toneMappingExposure = T.exposure;
   }
 
   // ------------------------------------------------------------ insula

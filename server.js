@@ -13,6 +13,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const COLORS = ['red', 'blue', 'white', 'orange', 'green', 'brown'];
 // mărimea camerei: 4 = jocul de bază (3–4 jucători), 6 = extensia (5–6 jucători)
 const MIN_PLAYERS = { 4: 3, 6: 5 };
+// tema apei / cerului, aleasă de gazdă
+const SEAS = ['classic', 'tropical', 'storm', 'sunset'];
 
 const MOUNTS = [
   ['/vendor/three/', path.join(ROOT, 'node_modules', 'three')],
@@ -76,6 +78,7 @@ function broadcast(room) {
       you: i,
       host: room.host,
       max: room.max,
+      sea: room.sea || 'classic',
       lobby: room.players.map((x) => ({ name: x.name, color: x.color, online: !!x.ws })),
       chat: room.chat.slice(-60),
       game: room.game ? viewFor(room.game, i) : null,
@@ -127,7 +130,7 @@ wss.on('connection', (ws) => {
     if (m.t === 'create') {
       if (room) return;
       const max = Number(m.size) === 6 ? 6 : 4;
-      room = { code: newCode(), players: [], host: 0, max, game: null, chat: [], touched: Date.now() };
+      room = { code: newCode(), players: [], host: 0, max, sea: 'classic', game: null, chat: [], touched: Date.now() };
       rooms.set(room.code, room);
       me = addPlayer(room, m.name, ws);
       send(ws, { t: 'joined', code: room.code, token: me.token });
@@ -192,6 +195,13 @@ wss.on('connection', (ws) => {
         const max = Number(m.size) === 6 ? 6 : 4;
         if (room.players.length > max) return err(`Sunteți ${room.players.length} în cameră — prea mulți pentru jocul de bază.`);
         room.max = max;
+        break;
+      }
+      case 'sea': {
+        if (room.game) return;
+        if (i !== room.host) return err('Doar gazda poate alege apa.');
+        if (!SEAS.includes(m.sea)) return;
+        room.sea = m.sea;
         break;
       }
       case 'kick': {

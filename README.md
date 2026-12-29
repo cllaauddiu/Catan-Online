@@ -22,6 +22,14 @@ dacă nu-și permite nimic, faza e sărită automat.
 
 Poți testa singur deschizând mai multe tab-uri: fiecare tab este un jucător separat.
 
+**Sunete:** efecte discrete pentru zaruri, piese plasate, cărți primite, schimburi, hoț și „e rândul tău”.
+Se opresc/pornesc din butonul 🔊 (lângă „Reguli” sau în lobby) ori cu tasta **M**.
+
+**Ține apăsat pentru confirmare:** acceptarea/refuzarea unei oferte de schimb (și „Fă schimbul”/✕ pentru
+jucătorul activ) se confirmă ținând butonul apăsat ~1 secundă, ca să nu se apese din greșeală.
+
+**Apa și cerul:** în cameră, gazda poate alege între *Clasic*, *Lagună*, *Furtună* și *Apus*.
+
 ## Joc online cu prietenii
 
 Serverul rulează pe calculatorul tău, iar prietenii au nevoie de o adresă prin care să ajungă la el.

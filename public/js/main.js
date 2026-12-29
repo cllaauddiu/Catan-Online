@@ -1,6 +1,7 @@
 // Logica interfeței: conexiune, lobby, HUD, modale, interacțiunea cu tabla.
 import { BoardScene, PLAYER_COLORS, COLOR_NAMES } from './scene.js';
 import { iconSVG } from './icons.js';
+import { sfx, toggleSound, onSoundChange } from './sound.js';
 import { GEO, geoFor } from '/shared/board.js';
 import {
   RES, RES_NAME, COST, DEV_NAME, emptyRes, total, hasRes,
@@ -127,6 +128,9 @@ $('#btn-copy').onclick = () => {
   navigator.clipboard?.writeText(inp.value).then(() => toast('Link copiat!'), () => document.execCommand('copy'));
 };
 $('#btn-leave').onclick = () => send({ t: 'leave' });
+document.querySelectorAll('#room-sea button').forEach((b) => {
+  b.onclick = () => send({ t: 'sea', sea: b.dataset.sea });
+});
 $('#btn-start').onclick = () => send({ t: 'start' });
 
 function showLobby() {
@@ -174,6 +178,13 @@ function showLobby() {
     b.title = host ? '' : 'Doar gazda poate schimba tipul camerei';
   });
   $('#room-hint').textContent = `Trimite linkul prietenilor. Jocul pornește când sunteți ${min} sau ${max}.`;
+  const sea = S.sea || 'classic';
+  scene.setTheme(sea);
+  document.querySelectorAll('#room-sea button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.sea === sea);
+    b.disabled = !host;
+    b.title = host ? '' : 'Doar gazda alege apa';
+  });
   $('#btn-start').hidden = !host;
   $('#btn-start').disabled = n < min;
   $('#lobby-wait').textContent = n < min
@@ -205,6 +216,7 @@ const nm = (i) => {
   const p = G() ? G().players[i] : S.lobby[i];
   return `<b class="who" style="color:${PLAYER_COLORS[p.color]}">${esc(p.name)}</b>`;
 };
+const HOLD = 'data-hold="1" title="Ține apăsat pentru a confirma"';
 const resMini = (r) => RES.filter((k) => r[k] > 0).map((k) => `<span class="mini">${iconSVG(k, 18)}${r[k]}</span>`).join(' ') || '—';
 const costHTML = (c) => `<span class="cost">${RES.flatMap((k) => Array(c[k] || 0).fill(iconSVG(k, 14))).join('')}</span>`;
 
@@ -225,11 +237,14 @@ function render() {
   $('#lobby').hidden = true;
   $('#hud').hidden = false;
   scene.setAutoRotate(false);
+  scene.setTheme(S.sea || 'classic');
   scene.setBoard(g.board);
   scene.setPieces(g);
 
   // notificări
-  if (lastRollSeq !== null && g.rollSeq !== lastRollSeq && g.dice) {
+  const rolled = lastRollSeq !== null && g.rollSeq !== lastRollSeq && g.dice;
+  playStateSounds(g, !!rolled);
+  if (rolled) {
     animateDice(g.dice, true);
     const s = g.dice[0] + g.dice[1];
     if (s !== 7) scene.flashNumber(s);
@@ -242,9 +257,9 @@ function render() {
   if (g.current !== lastCurrent || g.phase !== lastPhase) {
     if (myTurn() && g.phase === 'play' && lastCurrent !== null) {
       toast(g.sub === 'special' ? 'Faza specială de construcție — poți construi!' : 'E rândul tău!', 'gold');
-      ding();
+      sfx('turn');
     }
-    if (g.phase === 'over' && lastPhase !== 'over') ding(true);
+    if (g.phase === 'over' && lastPhase !== 'over' && lastPhase !== null) sfx('win');
     mode = null;
   }
   lastCurrent = g.current;
@@ -563,10 +578,11 @@ function renderFloat() {
           ${mineProp ? `<p class="hint" style="text-align:left">Ai trimis: dai ${resMini(mineProp.give)} pentru ${resMini(mineProp.get)} — aștepți confirmarea.</p>` : ''}
           ${declined ? `<p class="hint" style="text-align:left">${auto ? 'Nu ai cărțile cerute — oferta a fost refuzată automat.' : 'Ai refuzat oferta.'}</p>` : ''}
           <div class="btns">
-            <button class="okb" data-act="accept-offer" ${hasRes(P().res, g.offer.get) && !mineProp ? '' : 'disabled'}>Accept</button>
-            <button class="nob" data-act="decline-offer" ${declined ? 'disabled' : ''}>Refuz</button>
+            <button class="okb" ${HOLD} data-act="accept-offer" ${hasRes(P().res, g.offer.get) && !mineProp ? '' : 'disabled'}>Accept</button>
+            <button class="nob" ${HOLD} data-act="decline-offer" ${declined ? 'disabled' : ''}>Refuz</button>
             <button data-act="propose">Contraofertă</button>
-          </div></div>`;
+          </div>
+          <p class="hold-hint">Ține apăsat pe Accept / Refuz pentru a confirma.</p></div>`;
       } else if (mineProp) {
         h += `<div class="offer panel"><h4>Propunerea ta către ${nm(g.current)}</h4>
           <div class="trade-line">Dai: ${resMini(mineProp.give)}</div>
@@ -588,10 +604,11 @@ function renderFloat() {
       for (const pr of g.proposals) {
         const ok = hasRes(P().res, pr.get);
         h += `<div class="resp">${nm(pr.from)} <span class="st">${pr.counter ? 'propune' : 'acceptă'}: îți dă ${resMini(pr.give)}, primește ${resMini(pr.get)}</span>
-          <button class="okb" data-act="accept-prop" data-id="${pr.id}" ${ok ? '' : 'disabled'}>Fă schimbul</button>
-          <button class="nob" data-act="reject-prop" data-id="${pr.id}">✕</button></div>`;
+          <button class="okb" ${HOLD} data-act="accept-prop" data-id="${pr.id}" ${ok ? '' : 'disabled'}>Fă schimbul</button>
+          <button class="nob" ${HOLD} data-act="reject-prop" data-id="${pr.id}">✕</button></div>`;
       }
       if (g.offer) h += `<div class="btns"><button data-act="cancel-offer">Anulează oferta</button></div>`;
+      if (g.proposals.length) h += '<p class="hold-hint">Ține apăsat pentru a confirma schimbul.</p>';
       h += '</div>';
     }
   }
@@ -795,7 +812,16 @@ function renderModal() {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
-  const d = el.dataset;
+  // butoanele „ține apăsat” se declanșează doar din startHold, nu la un simplu click
+  if ('hold' in el.dataset) {
+    if (!holdJustFired) holdNudge();
+    holdJustFired = false;
+    return;
+  }
+  doAct(el.dataset);
+});
+
+function doAct(d) {
   const g = G();
   switch (d.act) {
     case 'roll': act({ type: 'roll' }); break;
@@ -853,6 +879,125 @@ document.addEventListener('click', (e) => {
     }
     case 'close': modal = null; renderModal(); break;
   }
+}
+
+// ------------------------------------------------------------------ ține apăsat pentru confirmare
+// Butoanele de accept / refuz ale schimburilor se confirmă doar după ce sunt ținute apăsate HOLD_MS.
+// Panoul se re-randează la fiecare stare nouă, așa că butonul e căutat din nou la fiecare cadru.
+const HOLD_MS = 800;
+let hold = null;
+let holdJustFired = false;
+let nudgeAt = 0;
+const holdSel = (h) => `[data-hold][data-act="${h.act}"]${h.id ? `[data-id="${h.id}"]` : ''}`;
+function holdNudge() {
+  if (Date.now() - nudgeAt < 2500) return;
+  nudgeAt = Date.now();
+  toast('Ține apăsat butonul ca să confirmi.');
+}
+function clearHoldStyle(el) {
+  if (!el) return;
+  el.classList.remove('holding');
+  el.style.removeProperty('--hold');
+}
+function cancelHold() {
+  if (!hold) return;
+  cancelAnimationFrame(hold.raf);
+  const el = document.querySelector(holdSel(hold));
+  const p = (performance.now() - hold.start) / HOLD_MS;
+  clearHoldStyle(el);
+  hold = null;
+  if (p > 0.08 && p < 1) holdNudge();
+}
+function tickHold() {
+  if (!hold) return;
+  const el = document.querySelector(holdSel(hold));
+  if (!el || el.disabled) { clearHoldStyle(el); hold = null; return; }
+  const p = Math.min(1, (performance.now() - hold.start) / HOLD_MS);
+  el.classList.add('holding');
+  el.style.setProperty('--hold', p.toFixed(3));
+  if (p >= 1) {
+    const h = hold;
+    hold = null;
+    clearHoldStyle(el);
+    holdJustFired = true;
+    setTimeout(() => { holdJustFired = false; }, 400);
+    sfx(/^(accept)/.test(h.act) ? 'confirm' : 'decline');
+    doAct({ ...el.dataset });
+    return;
+  }
+  hold.raf = requestAnimationFrame(tickHold);
+}
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest('[data-hold]');
+  if (!el || el.disabled || e.button !== 0) return;
+  e.preventDefault();
+  cancelHold();
+  hold = { act: el.dataset.act, id: el.dataset.id || '', start: performance.now(), pointer: e.pointerId };
+  sfx('click');
+  tickHold();
+});
+const endHold = (e) => { if (hold && (e.pointerId === undefined || e.pointerId === hold.pointer)) cancelHold(); };
+window.addEventListener('pointerup', endHold);
+window.addEventListener('pointercancel', endHold);
+window.addEventListener('blur', () => cancelHold());
+document.addEventListener('pointermove', (e) => {
+  if (!hold) return;
+  const over = document.elementFromPoint(e.clientX, e.clientY);
+  if (!over || !over.closest(holdSel(hold))) cancelHold();
+});
+document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-hold]')) e.preventDefault(); });
+
+// ------------------------------------------------------------------ sunete declanșate de schimbările stării
+let snap = null;
+function snapshot(g) {
+  const b = Object.values(g.buildings || {});
+  return {
+    roads: Object.keys(g.roads || {}).length,
+    settlements: b.filter((x) => x.type === 'settlement').length,
+    cities: b.filter((x) => x.type === 'city').length,
+    robber: g.robber,
+    myRes: g.players[me()].resCount,
+    dev: g.players.reduce((s, p) => s + p.devCount, 0),
+    steal: g.lastSteal ? g.lastSteal.id : 0,
+    offer: g.offer ? JSON.stringify([g.offer.give, g.offer.get]) : null,
+    props: g.proposals.length,
+    ev: (g.events || []).length ? g.events[g.events.length - 1].id : 0,
+  };
+}
+function playStateSounds(g, rolled) {
+  const now = snapshot(g);
+  const old = snap;
+  snap = now;
+  if (!old || lastRollSeq === null) return; // prima stare după conectare: fără sunete
+  let busy = false;
+  if (rolled) { sfx('dice'); busy = true; }
+  // evenimente noi (schimburi, cărți jucate)
+  for (const e of g.events || []) {
+    if (e.id <= old.ev) continue;
+    if (e.kind === 'trade' || e.kind === 'bank') { sfx('trade'); busy = true; }
+    else if (e.kind === 'dev') { sfx('dev'); busy = true; }
+  }
+  if (now.cities > old.cities) sfx('city');
+  else if (now.settlements > old.settlements) sfx('settlement');
+  if (now.roads > old.roads) setTimeout(() => sfx('road'), now.settlements > old.settlements ? 120 : 0);
+  if (now.robber !== old.robber && g.phase === 'play') setTimeout(() => sfx('robber'), 250);
+  if (now.steal !== old.steal) setTimeout(() => sfx('steal'), 150);
+  else if (now.dev > old.dev) sfx('card');
+  else if (now.myRes > old.myRes && !busy) sfx('cards', now.myRes - old.myRes);
+  else if (now.myRes > old.myRes && rolled) setTimeout(() => sfx('cards', now.myRes - old.myRes), 1000);
+  // ofertă nouă: pentru ceilalți jucători (oferta activului) sau pentru jucătorul activ (propuneri)
+  if (!myTurn() && now.offer && now.offer !== old.offer) sfx('offer');
+  if (myTurn() && now.props > old.props) sfx('offer');
+}
+
+// ------------------------------------------------------------------ buton sunet
+document.querySelectorAll('.btn-snd').forEach((b) => { b.onclick = () => { toggleSound(); sfx('click'); }; });
+onSoundChange((on) => {
+  document.querySelectorAll('.btn-snd').forEach((b) => {
+    b.textContent = on ? '🔊' : '🔇';
+    b.title = on ? 'Sunete pornite — click pentru a le opri (M)' : 'Sunete oprite — click pentru a le porni (M)';
+    b.classList.toggle('muted', !on);
+  });
 });
 $('#modal-bg').addEventListener('click', (e) => {
   if (e.target.id !== 'modal-bg' || forcedModal()) return;
@@ -879,6 +1024,7 @@ document.addEventListener('keydown', (e) => {
   if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey) {
     if (e.key === 'Enter' && G() && !$('#hud').hidden && $('#modal-bg').hidden) { e.preventDefault(); openChat(); return; }
     if (e.key === 'f' || e.key === 'F') { toggleFullscreen(); return; }
+    if (e.key === 'm' || e.key === 'M') { toggleSound(); toast(document.querySelector('.btn-snd.muted') ? 'Sunete oprite' : 'Sunete pornite'); return; }
   }
   if (e.key === 'Escape') {
     if (modal && !forcedModal()) { modal = null; renderModal(); }
@@ -1019,22 +1165,4 @@ function toast(text, cls = '') {
   setTimeout(() => t.remove(), cls === 'err' ? 3500 : 2600);
 }
 
-let audio;
-function ding(big) {
-  try {
-    audio = audio || new AudioContext();
-    const notes = big ? [523, 659, 784, 1046] : [660, 880];
-    notes.forEach((f, i) => {
-      const o = audio.createOscillator(), g = audio.createGain();
-      o.type = 'sine';
-      o.frequency.value = f;
-      const t = audio.currentTime + i * 0.12;
-      g.gain.setValueAtTime(0, t);
-      g.gain.linearRampToValueAtTime(0.12, t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
-      o.connect(g).connect(audio.destination);
-      o.start(t);
-      o.stop(t + 0.55);
-    });
-  } catch {}
-}
+
